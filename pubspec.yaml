@@ -1,0 +1,30 @@
+name: musicplayer
+description: "Reproductor de archivos de audio locales para Android."
+publish_to: 'none'
+
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.3.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  audio_metadata_reader: ^1.8.1
+  file_picker: ^13.6.1
+  permission_handler: ^13.1.1
+  shared_preferences: ^2.5.6
+  audio_service: ^0.18.19
+  path_provider: ^2.1.6
+  audio_session: ^0.2.4
+  just_audio: ^0.10.6
+  http: ^1.7.0
+  image: ^4.13.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^3.0.0
+
+flutter:
+  uses-material-design: true
