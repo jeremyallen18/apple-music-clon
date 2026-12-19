@@ -94,14 +94,14 @@ List<Artist> groupArtists(List<Song> songs) {
   return artists;
 }
 
-/// [sortKey] memorizada mientras dura un ordenamiento: cada texto se compara
+/// [orderKey] memorizada mientras dura un ordenamiento: cada texto se compara
 /// muchas veces y así su clave se calcula una sola.
 String Function(String) _keyMemo() {
   final cache = <String, String>{};
-  return (text) => cache[text] ??= sortKey(text);
+  return (text) => cache[text] ??= orderKey(text);
 }
 
-int _byTrack(Song a, Song b, [String Function(String) key = sortKey]) {
+int _byTrack(Song a, Song b, [String Function(String) key = orderKey]) {
   final disc = (a.discNumber ?? 1).compareTo(b.discNumber ?? 1);
   if (disc != 0) return disc;
   final track = (a.trackNumber ?? 1 << 20).compareTo(b.trackNumber ?? 1 << 20);
@@ -110,7 +110,7 @@ int _byTrack(Song a, Song b, [String Function(String) key = sortKey]) {
 }
 
 /// Orden alfabético, con el valor "desconocido" al final.
-int _compareNames(String a, String b, String unknown, [String Function(String) key = sortKey]) {
+int _compareNames(String a, String b, String unknown, [String Function(String) key = orderKey]) {
   if (a == unknown) return b == unknown ? 0 : 1;
   if (b == unknown) return -1;
   return key(a).compareTo(key(b));

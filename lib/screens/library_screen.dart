@@ -116,8 +116,21 @@ class _LibraryScreenState extends State<LibraryScreen> {
     if (_scanning) return;
     setState(() => _scanning = true);
     try {
-      final (songs, changed) = await LibraryService.scan(_folders, previous: _songs);
+      final before = _songs;
+      var (songs, changed) = await LibraryService.scan(_folders, previous: before);
       if (!mounted) return;
+      if (!identical(before, _songs)) {
+        // Se editaron canciones mientras se escaneaba: el escaneo pudo leer el
+        // archivo antes del cambio. Se queda la versión del archivo más nueva.
+        final current = {for (final s in _songs) s.path: s};
+        songs = [
+          for (final s in songs)
+            switch (current[s.path]) {
+              final edited? when edited.modifiedMs > s.modifiedMs => edited,
+              _ => s,
+            },
+        ];
+      }
       if (changed || _status != _Status.ready) {
         _setSongs(songs);
         await LibraryService.saveCache(songs);

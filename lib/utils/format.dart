@@ -51,6 +51,14 @@ String sortKey(String text) {
   return codes == null ? lower : String.fromCharCodes(codes);
 }
 
+/// Clave para ordenar en español: como [sortKey], pero con la "ñ" entre la "n"
+/// y la "o" (por su código iría después de la "z"). Solo sirve para ordenar;
+/// para buscar texto se usa [sortKey], que conserva la "ñ".
+String orderKey(String text) {
+  final key = sortKey(text);
+  return key.contains('ñ') ? key.replaceAll('ñ', 'n\uFFFF') : key;
+}
+
 /// "1 canción", "12 canciones" (o con otras palabras).
 String countLabel(int n, [String one = 'canción', String many = 'canciones']) => '$n ${n == 1 ? one : many}';
 

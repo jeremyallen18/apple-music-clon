@@ -119,7 +119,7 @@ class PlaylistStore extends ChangeNotifier {
 
   void _sort() => _items.sort((a, b) {
         if (a.isFavorites != b.isFavorites) return a.isFavorites ? -1 : 1;
-        return sortKey(a.name).compareTo(sortKey(b.name));
+        return orderKey(a.name).compareTo(orderKey(b.name));
       });
 
   void _changed() {

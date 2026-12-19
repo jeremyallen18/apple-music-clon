@@ -147,7 +147,7 @@ class LibraryService {
     }
     // También cambió si se borraron archivos.
     if (songs.length != known.length) changed = true;
-    songs.sort((a, b) => sortKey(a.title).compareTo(sortKey(b.title)));
+    songs.sort((a, b) => orderKey(a.title).compareTo(orderKey(b.title)));
     return (songs, changed);
   }
 

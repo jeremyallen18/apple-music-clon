@@ -145,6 +145,9 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
 
   /// El reproductor activo llegó al final y ya se decidió qué sigue.
   bool _completed = false;
+
+  /// La canción terminó y ya se está cargando la que sigue (o se repite).
+  bool _advancing = false;
   bool _shuffle = false;
   LoopMode _loop = LoopMode.off;
   bool _pausedByInterruption = false;
@@ -190,6 +193,9 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
 
   bool get hasNext => _index >= 0 && (_index < _items.length - 1 || _loop == LoopMode.all);
 
+  /// Al terminar la canción actual, [_onComplete] empieza otra (o la repite).
+  bool get _continuesAfterEnd => !_stopAfterCurrent && (_loop == LoopMode.one || hasNext);
+
   /// Las canciones que siguen a la actual.
   List<QueueEntry> get upNext => _index < 0 ? const [] : _items.sublist(_index + 1);
 
@@ -197,11 +203,31 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
 
   void _onPlayerState(PlayerState s) {
     final ended = s.processingState == ProcessingState.completed;
+    // "En play" pero detenido solo pasa tras un error: el archivo no se pudo
+    // abrir o se dañó a mitad de la canción.
+    final failed = s.playing && s.processingState == ProcessingState.idle;
     if (ended && !_completed) {
       _completed = true;
+      _advancing = _continuesAfterEnd;
       _onComplete();
+    } else if (failed) {
+      _advancing = _skipsUnplayable;
+      // Si el error llegó al cargar, ya lo atiende [_playCurrent].
+      if (_loadingDepth == 0) unawaited(_skipUnplayable());
+    } else if (!ended) {
+      _advancing = false;
     }
-    final playing = s.playing && !ended;
+    // Entre una canción y la siguiente no se avisa una pausa: con la pantalla
+    // apagada (lo normal con audífonos Bluetooth), Android sacaría el servicio
+    // de primer plano y soltaría el wake lock, y desde segundo plano ya no deja
+    // volver a ponerlo (Android 12+). La siguiente canción quedaría sin sonido.
+    final playing = s.playing && (!(ended || failed) || _advancing);
+    if (_pendingSeek != null &&
+        (s.processingState == ProcessingState.ready || s.processingState == ProcessingState.buffering)) {
+      final to = _pendingSeek!;
+      _pendingSeek = null;
+      unawaited(_deck.player.seek(to));
+    }
     final changed = playing != _playing;
     if (changed) {
       _playing = playing;
@@ -282,6 +308,8 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
 
   @override
   Future<void> play() async {
+    // Si una interrupción la había pausado, ya no se reanuda sola más tarde.
+    _pausedByInterruption = false;
     // Botón de play del auto o de los audífonos con la app cerrada.
     if (current == null) await prepare();
     if (current == null) return;
@@ -308,18 +336,22 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
   @override
   Future<void> stop() async {
     _finishFade();
+    // Se guarda la sesión antes de vaciar la cola, y se vacía antes de detener
+    // los reproductores (que avisan el minuto 0): al volver a abrir la app se
+    // reanuda donde estaba, aunque se haya cerrado desde Recientes.
+    if (_index >= 0) await _saveQueue();
+    _items = [];
+    _original = [];
+    _index = -1;
+    _pendingSeek = null;
     for (final d in _decks) {
       await d.player.stop();
     }
     cancelSleepTimer(notify: false);
     await _session?.setActive(false);
-    _items = [];
-    _original = [];
-    _index = -1;
     _playing = false;
     position.value = Duration.zero;
     mediaItem.add(null);
-    _saveQueue();
     notifyListeners();
     await super.stop(); // Estado "idle": Android quita la notificación.
   }
@@ -331,7 +363,13 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
   Future<void> seek(Duration position) async {
     _finishFade();
     _completed = false;
-    await _deck.player.seek(position);
+    if (_deck.player.processingState == ProcessingState.loading) {
+      // Mientras carga, el reproductor ignora los saltos: se hace al terminar de cargar.
+      _pendingSeek = position;
+    } else {
+      _pendingSeek = null;
+      await _deck.player.seek(position);
+    }
     this.position.value = position;
     _savePosition();
     _broadcastState();
@@ -478,6 +516,7 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     final song = current!;
     _countedEntryId = null;
     _completed = false;
+    _pendingSeek = null;
     position.value = Duration.zero;
     duration.value = song.duration ?? Duration.zero;
     _publishMediaItem(song);
@@ -683,11 +722,21 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
   }
 
   Future<void> _playCurrent() async {
+    _loadingDepth++;
+    try {
+      await _loadAndPlayCurrent();
+    } finally {
+      _loadingDepth--;
+    }
+  }
+
+  Future<void> _loadAndPlayCurrent() async {
     final song = current;
     if (song == null) return;
     _finishFade();
     _countedEntryId = null;
     _completed = false;
+    _pendingSeek = null;
     position.value = Duration.zero;
     duration.value = song.duration ?? Duration.zero;
     _publishMediaItem(song);
@@ -698,11 +747,37 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     }
     try {
       await _setSource(_deck.player, song.path);
+      _failedInARow = 0;
       unawaited(_deck.player.play());
     } on PlayerInterruptedException {
       // Se pidió otra canción mientras esta cargaba.
     } catch (e) {
       debugPrint('No se pudo reproducir ${song.path}: $e');
+      await _skipUnplayable();
+    }
+  }
+
+  /// Canciones seguidas que no se pudieron abrir (para no dar vueltas sin fin).
+  int _failedInARow = 0;
+
+  /// Cargas de [_playCurrent] en curso: sus errores los atiende ella misma.
+  int _loadingDepth = 0;
+
+  /// Salto pedido mientras la canción cargaba; se hace cuando esté lista.
+  Duration? _pendingSeek;
+
+  /// Si [_skipUnplayable] pasará a otra canción (y no quedará en pausa).
+  bool get _skipsUnplayable => hasNext && _failedInARow + 1 < _items.length;
+
+  /// Archivo borrado o dañado: se salta. Si fallan todas, queda en pausa; sin
+  /// esto seguiría "en play" sin sonido y sin pasar a la siguiente.
+  Future<void> _skipUnplayable() async {
+    if (_skipsUnplayable) {
+      _failedInARow++;
+      await skipToNext();
+    } else {
+      _failedInARow = 0;
+      await _deck.player.pause();
     }
   }
 
@@ -783,6 +858,12 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
   Future<void> _saveQueue() async {
     _saveQueueTimer?.cancel();
     _saveQueueTimer = null;
+    if (_index < 0) {
+      // Sin cola (tras detener) no se pisa la sesión guardada.
+      final prefs = await _prefs;
+      await Future.wait([prefs.setBool(_kShuffle, _shuffle), prefs.setInt(_kLoop, _loop.index)]);
+      return;
+    }
     final indexOf = {for (var i = 0; i < _items.length; i++) _items[i]: i};
     final paths = [for (final e in _items) e.song.path];
     // El orden original se guarda como posiciones dentro de la cola.
@@ -842,6 +923,7 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
   }
 
   Future<void> _savePosition() async {
+    if (_index < 0) return; // Cola vacía (tras detener): se conserva la sesión guardada.
     _lastSavedPosition = position.value;
     final prefs = await _prefs;
     await prefs.setInt(_kPosition, position.value.inMilliseconds);
@@ -895,11 +977,14 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     position.value = pos;
     duration.value = song.duration ?? Duration.zero;
     _publishMediaItem(song);
-    _completed = false;
+    _pendingSeek = null;
     try {
       // Tras terminar una canción el reproductor sigue "en play": se pausa
-      // para que la nueva no arranque sola.
+      // para que la nueva no arranque sola. La marca de "terminada" se quita
+      // después: la pausa vuelve a avisar "terminada" y, sin la marca, se
+      // tomaría como otro final (el temporizador saltaba una canción y seguía).
       await _deck.player.pause();
+      _completed = false;
       await _setSource(_deck.player, song.path, initialPosition: pos);
     } catch (e) {
       debugPrint('No se pudo preparar ${song.path}: $e');

@@ -22,7 +22,7 @@ class SongPickerScreen extends StatefulWidget {
 
 class _SongPickerScreenState extends State<SongPickerScreen> {
   late final List<Song> _all = libraryIndex.value.values.toList()
-    ..sort((a, b) => sortKey(a.title).compareTo(sortKey(b.title)));
+    ..sort((a, b) => orderKey(a.title).compareTo(orderKey(b.title)));
   final _selected = <String>{};
   String _query = '';
 

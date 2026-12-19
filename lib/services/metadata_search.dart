@@ -361,7 +361,11 @@ class MetadataSearch {
     if (res.statusCode != 200) throw HttpException('La portada respondió ${res.statusCode}');
     final raw = res.bodyBytes;
     final cover = await prepareCoverInBackground(raw);
-    await file.writeAsBytes(cover, flush: true);
+    // Se escribe aparte y se renombra: una escritura cortada no deja en la
+    // caché una portada a medias que luego se reutilice.
+    final tmp = File('${file.path}.tmp');
+    await tmp.writeAsBytes(cover, flush: true);
+    await tmp.rename(file.path);
     _cleanOld(dir);
     return cover;
   }

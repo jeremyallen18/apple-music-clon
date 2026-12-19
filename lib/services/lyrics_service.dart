@@ -26,11 +26,22 @@ class LyricsService {
       Directory('${(await getApplicationSupportDirectory()).path}/lyrics');
 
   static Future<Lyrics?> load(String path) {
+    final cached = _cache[path];
+    if (cached != null) return cached;
     if (_cache.length > 30) _cache.remove(_cache.keys.first);
-    return _cache.putIfAbsent(path, () async {
-      final imported = await _importedFile(path);
-      return Isolate.run(() => loadSync(path, imported.path));
+    final future = _cache[path] = _read(path);
+    // Si falla, no se guarda el error: la próxima vez se intenta de nuevo.
+    future.then<void>((_) {}, onError: (Object _) {
+      if (identical(_cache[path], future)) _cache.remove(path);
     });
+    return future;
+  }
+
+  /// Aparte de [load]: el closure que va al otro isolate no debe llevarse
+  /// variables de allí (como el Future de la caché), que no se pueden enviar.
+  static Future<Lyrics?> _read(String path) async {
+    final imported = (await _importedFile(path)).path;
+    return Isolate.run(() => loadSync(path, imported));
   }
 
   /// Olvida la letra guardada en memoria de [path] para volver a leerla.

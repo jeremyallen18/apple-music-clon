@@ -42,6 +42,15 @@ void main() {
     expect(sorted.map((s) => s.title), ['Alfa', 'ámbar', 'Beta', 'Zeta']);
   });
 
+  test('la ñ se ordena entre la n y la o', () {
+    Song song(String title) => Song(path: '/m/$title.mp3', title: title, artist: 'a', album: 'b');
+    final titles = ['Oasis', 'Ñandú', 'Nube', 'Zafiro', 'Niño', 'Ninguno', 'Nz'];
+    final sorted = sortSongs([for (final t in titles) song(t)], SongSort.title);
+    expect(sorted.map((s) => s.title), ['Ninguno', 'Niño', 'Nube', 'Nz', 'Ñandú', 'Oasis', 'Zafiro']);
+    // Para buscar, la ñ se conserva.
+    expect(sortKey('Ñandú'), 'ñandu');
+  });
+
   test('Song.folder acepta los dos separadores', () {
     expect(const Song(path: '/a/b/c.mp3', title: 't', artist: 'a', album: 'b').folder, '/a/b');
     expect(const Song(path: r'C:\m\c.mp3', title: 't', artist: 'a', album: 'b').folder, r'C:\m');

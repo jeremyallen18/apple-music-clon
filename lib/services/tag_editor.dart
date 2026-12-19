@@ -191,7 +191,7 @@ class TagEditor {
       original.copySync(copy.path);
       edit(copy);
       try {
-        copy.copySync(original.path);
+        _replaceFile(copy, original);
       } on FileSystemException {
         throw const TagEditException('Android no permitió modificar el archivo.');
       }
@@ -201,6 +201,27 @@ class TagEditor {
     final stat = original.statSync();
     return LibraryService.readSong(original, stat.modified.millisecondsSinceEpoch, stat.size)
         .copyWith(addedMs: song.addedMs);
+  }
+
+  /// Pone el contenido de [source] en [target] sin dejarlo nunca a medias (por
+  /// ejemplo, si se llena el almacenamiento): se copia junto al original con
+  /// un nombre oculto y se renombra encima. Si la carpeta no deja crear
+  /// archivos, se copia directo sobre el original.
+  static void _replaceFile(File source, File target) {
+    final dir = target.parent.path;
+    final staged = File('$dir/.${target.path.substring(dir.length + 1)}.tagedit');
+    try {
+      source.copySync(staged.path);
+      staged.renameSync(target.path);
+      return;
+    } on FileSystemException {
+      try {
+        if (staged.existsSync()) staged.deleteSync();
+      } on FileSystemException {
+        // Queda un archivo oculto de sobra; el escaneo no lo toma por canción.
+      }
+    }
+    source.copySync(target.path);
   }
 
   /// Las etiquetas de WAV solo guardan texto ASCII (sin acentos, ñ ni emojis) y no tienen portada.
@@ -303,7 +324,7 @@ class TagEditor {
         original.copySync(copy.path);
         _stripForeignId3(copy);
       }
-      copy.copySync(original.path);
+      _replaceFile(copy, original);
       return true;
     } catch (_) {
       return false;
