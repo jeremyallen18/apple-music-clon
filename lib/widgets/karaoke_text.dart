@@ -137,9 +137,11 @@ class _KaraokeTextState extends State<KaraokeText> with SingleTickerProviderStat
   Widget build(BuildContext context) {
     final direction = Directionality.of(context);
     final scaler = MediaQuery.textScalerOf(context);
+    // Como Text: hereda la fuente y el estilo del tema, y encima van los de [style].
+    final style = DefaultTextStyle.of(context).style.merge(widget.style);
     return LayoutBuilder(builder: (context, constraints) {
       TextPainter painter(Color color) => TextPainter(
-            text: TextSpan(text: widget.text, style: widget.style.copyWith(color: color)),
+            text: TextSpan(text: widget.text, style: style.copyWith(color: color)),
             textDirection: direction,
             textScaler: scaler,
             maxLines: widget.maxLines,

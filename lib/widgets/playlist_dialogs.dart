@@ -1,9 +1,15 @@
 import 'package:flutter/material.dart';
 
-import '../main.dart';
 import '../models/playlist.dart';
 import '../models/song.dart';
 import '../services/playlist_store.dart';
+import '../utils/app_theme.dart';
+import '../utils/format.dart';
+import '../utils/theme_colors.dart';
+import 'app_sheet.dart';
+import 'list_rows.dart';
+import 'playlist_cover.dart';
+import 'song_actions.dart';
 
 /// Pide un nombre de lista. Devuelve null si se cancela.
 Future<String?> askPlaylistName(
@@ -90,47 +96,41 @@ Future<bool> confirmDeletePlaylist(BuildContext context, Playlist playlist) asyn
 /// Elige una lista (o crea una) y le agrega [songs].
 Future<void> showAddToPlaylist(BuildContext context, List<Song> songs) async {
   final messenger = ScaffoldMessenger.of(context);
-  void done(String text) => messenger
-    ..hideCurrentSnackBar()
-    ..showSnackBar(SnackBar(content: Text(text), duration: const Duration(seconds: 2)));
+  void done(String text) => showToast(messenger, text);
 
-  final choice = await showModalBottomSheet<Object>(
-    context: context,
-    showDragHandle: true,
-    isScrollControlled: true,
-    builder: (sheetContext) => ConstrainedBox(
-      constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.7),
-      child: SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Padding(
-              padding: EdgeInsets.fromLTRB(20, 0, 20, 8),
-              child: Text('Agregar a una lista', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-            ),
-            ListTile(
-              leading: const Icon(Icons.add_rounded, color: kAccent),
-              title: const Text('Nueva lista…', style: TextStyle(color: kAccent)),
-              onTap: () => Navigator.pop(sheetContext, 'new'),
-            ),
-            Flexible(
-              child: ListView(
-                shrinkWrap: true,
-                children: [
-                  for (final p in playlists.all)
-                    ListTile(
-                      leading: const Icon(Icons.queue_music_rounded),
-                      title: Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-                      subtitle: Text('${p.paths.length} canciones'),
-                      onTap: () => Navigator.pop(sheetContext, p),
-                    ),
-                ],
-              ),
-            ),
-          ],
+  final choice = await showAppSheet<Object>(
+    context,
+    builder: (sheetContext) => Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SheetHeader(
+          title: 'Agregar a una lista',
+          subtitle: songs.length == 1 ? songs.first.title : countLabel(songs.length),
         ),
-      ),
+        NavRow(
+          leading: const IconTile(Icons.add_rounded, size: 48),
+          leadingSize: 48,
+          title: 'Nueva lista…',
+          titleStyle: AppText.body.copyWith(color: sheetContext.accent),
+          showChevron: false,
+          onTap: () => Navigator.pop(sheetContext, 'new'),
+        ),
+        for (final (i, p) in playlists.all.indexed)
+          Builder(builder: (_) {
+            final already = songs.every((s) => p.paths.contains(s.path));
+            return NavRow(
+              leading: PlaylistCover(playlist: p, size: 48, radius: 6),
+              leadingSize: 48,
+              title: p.name,
+              subtitle: already ? 'Ya está en la lista' : countLabel(p.paths.length),
+              showChevron: false,
+              separator: i < playlists.all.length - 1,
+              trailing: already ? Icon(Icons.check_rounded, color: sheetContext.textFaint) : null,
+              onTap: () => Navigator.pop(sheetContext, p),
+            );
+          }),
+      ],
     ),
   );
   if (choice == null || !context.mounted) return;

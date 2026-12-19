@@ -4,9 +4,10 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
-import '../utils/theme_colors.dart';
-import '../main.dart';
 import '../services/metadata_search.dart';
+import '../utils/app_theme.dart';
+import '../utils/theme_colors.dart';
+import 'song_actions.dart';
 
 /// Sugerencias de internet para la pantalla de edición. Busca sola al abrir
 /// con los datos del formulario, y vuelve a buscar con "Actualizar" si se
@@ -133,9 +134,9 @@ class _TagSuggestionsPanelState extends State<TagSuggestionsPanel> {
       setState(() => _downloading = s);
       try {
         cover = await _search.downloadCover(s.coverUrl!);
-        if (cover == null) messenger.showSnackBar(const SnackBar(content: Text('Esta sugerencia no tiene portada.')));
+        if (cover == null) showToast(messenger, 'Esta sugerencia no tiene portada.');
       } catch (_) {
-        messenger.showSnackBar(const SnackBar(content: Text('No se pudo descargar la portada.')));
+        showToast(messenger, 'No se pudo descargar la portada.');
       }
       if (!mounted) return;
     }
@@ -157,9 +158,7 @@ class _TagSuggestionsPanelState extends State<TagSuggestionsPanel> {
       children: [
         Row(
           children: [
-            const Expanded(
-              child: Text('Sugerencias de internet', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
-            ),
+            const Expanded(child: Text('Sugerencias de internet', style: AppText.title3)),
             IconButton(
               tooltip: 'Actualizar con los datos del formulario',
               icon: const Icon(Icons.refresh_rounded),
@@ -169,11 +168,11 @@ class _TagSuggestionsPanelState extends State<TagSuggestionsPanel> {
         ),
         if (_formChanged)
           Container(
-            margin: const EdgeInsets.only(bottom: 8),
-            padding: const EdgeInsets.only(left: 12),
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.only(left: 14, right: 4),
             decoration: BoxDecoration(
-              color: kAccent.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(8),
+              color: context.accent.withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(12),
             ),
             child: Row(
               children: [
@@ -194,7 +193,6 @@ class _TagSuggestionsPanelState extends State<TagSuggestionsPanel> {
           controller: _queryText,
           textInputAction: TextInputAction.search,
           onSubmitted: (_) => _searchTyped(),
-          cursorColor: kAccent,
           decoration: InputDecoration(
             isDense: true,
             hintText: 'Artista y título',
@@ -204,11 +202,13 @@ class _TagSuggestionsPanelState extends State<TagSuggestionsPanel> {
               icon: const Icon(Icons.search_rounded),
               onPressed: _loading ? null : _searchTyped,
             ),
-            border: const OutlineInputBorder(),
           ),
         ),
         const SizedBox(height: 6),
-        if (_loading) const LinearProgressIndicator(minHeight: 2) else const SizedBox(height: 2),
+        if (_loading)
+          ClipRRect(borderRadius: BorderRadius.circular(1), child: const LinearProgressIndicator(minHeight: 2))
+        else
+          const SizedBox(height: 2),
         if (_error != null)
           Padding(
             padding: const EdgeInsets.only(top: 8),
@@ -294,8 +294,8 @@ class _SuggestionTile extends StatelessWidget {
       trailing: downloading
           ? const SizedBox.square(dimension: 22, child: CircularProgressIndicator(strokeWidth: 2))
           : applied
-              ? const Icon(Icons.check_circle_rounded, color: kAccent)
-              : Icon(Icons.download_rounded, color: percent >= 80 ? kAccent : context.textFaint),
+              ? Icon(Icons.check_circle_rounded, color: context.accent)
+              : Icon(Icons.download_rounded, color: percent >= 80 ? context.accent : context.textFaint),
     );
   }
 

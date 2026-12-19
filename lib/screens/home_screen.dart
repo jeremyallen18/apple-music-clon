@@ -3,7 +3,6 @@ import 'dart:math';
 
 import 'package:flutter/material.dart';
 
-import '../main.dart';
 import '../models/collections.dart';
 import '../models/playlist.dart';
 import '../models/song.dart';
@@ -14,57 +13,127 @@ import '../services/play_stats.dart';
 import '../services/player_controller.dart';
 import '../services/playlist_store.dart';
 import '../services/ui_settings.dart';
+import '../utils/app_theme.dart';
+import '../utils/format.dart';
+import '../utils/layout.dart';
 import '../utils/theme_colors.dart';
 import '../widgets/album_card.dart';
 import '../widgets/app_settings_sheet.dart';
 import '../widgets/artwork.dart';
+import '../widgets/empty_state.dart';
+import '../widgets/frosted_bar.dart';
+import '../widgets/media_card.dart';
 import '../widgets/playlist_cover.dart';
+import '../widgets/pressable.dart';
+import '../widgets/song_actions.dart';
 import '../widgets/song_tile.dart';
 import 'artist_screen.dart';
 import 'playlist_screen.dart';
 
 /// Inicio: saludo según la hora y lo más escuchado (álbumes, artistas, listas, canciones).
-class HomeScreen extends StatelessWidget {
+class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, required this.onOpenLibrary});
 
   /// Ir a la pestaña Biblioteca (por ejemplo, si todavía no hay música).
   final VoidCallback onOpenLibrary;
 
   @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  /// Cuánto se desplazó la página: la barra superior aparece al pasar el saludo.
+  final _offset = ValueNotifier<double>(0);
+
+  @override
+  void dispose() {
+    _offset.dispose();
+    super.dispose();
+  }
+
+  bool _onScroll(ScrollNotification n) {
+    if (n.depth == 0 && n.metrics.axis == Axis.vertical) _offset.value = n.metrics.pixels;
+    return false;
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final padding = MediaQuery.paddingOf(context);
     return Scaffold(
       body: ListenableBuilder(
         listenable: Listenable.merge([libraryIndex, playStats, playlists, uiSettings, animations]),
         builder: (context, _) {
           final (library, picks) = _picks();
           final sections = library.isEmpty ? <Widget>[] : _sections(context, library, picks);
-          final background = Theme.of(context).scaffoldBackgroundColor;
           return Stack(
             children: [
               // El degradado de la hora queda quieto detrás; el contenido pasa por encima.
-              const Positioned(top: 0, left: 0, right: 0, height: 380, child: _MoodBackdrop()),
-              CustomScrollView(
-                slivers: [
-                  // Franja de la barra de estado: transparente arriba, opaca al desplazar.
-                  SliverAppBar(
-                    pinned: true,
-                    toolbarHeight: 0,
-                    automaticallyImplyLeading: false,
-                    backgroundColor: WidgetStateColor.resolveWith(
-                      (states) => states.contains(WidgetState.scrolledUnder) ? background : Colors.transparent,
-                    ),
+              const Positioned(top: 0, left: 0, right: 0, height: 360, child: _MoodBackdrop()),
+              NotificationListener<ScrollNotification>(
+                onNotification: _onScroll,
+                // El fondo llega a los bordes; el contenido deja libres la cámara y la barra del sistema.
+                child: SafeSides(
+                  child: CustomScrollView(
+                    slivers: [
+                      SliverToBoxAdapter(child: SizedBox(height: padding.top)),
+                      const SliverToBoxAdapter(child: _Greeting()),
+                      if (library.isEmpty)
+                        SliverFillRemaining(
+                          hasScrollBody: false,
+                          child: Padding(
+                            padding: EdgeInsets.only(bottom: padding.bottom),
+                            child: EmptyState(
+                              icon: Icons.library_music_outlined,
+                              title: 'Aquí verás tu música favorita',
+                              message: 'Cuando la biblioteca termine de cargar, o agregues una carpeta con canciones.',
+                              actions: [
+                                FilledButton(onPressed: widget.onOpenLibrary, child: const Text('Ir a la biblioteca')),
+                              ],
+                            ),
+                          ),
+                        )
+                      else
+                        SliverList.list(
+                          children: [
+                            for (var i = 0; i < sections.length; i++) _Entrance(order: i, child: sections[i]),
+                            SizedBox(height: padding.bottom + 24),
+                          ],
+                        ),
+                    ],
                   ),
-                  const SliverToBoxAdapter(child: _Greeting()),
-                  if (library.isEmpty)
-                    SliverFillRemaining(hasScrollBody: false, child: _EmptyHome(onOpenLibrary: onOpenLibrary))
-                  else
-                    SliverList.list(
-                      children: [
-                        for (var i = 0; i < sections.length; i++) _Entrance(order: i, child: sections[i]),
-                        const SizedBox(height: 24),
-                      ],
-                    ),
-                ],
+                ),
+              ),
+              // Barra superior: translúcida y con el título al desplazarse.
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                child: ValueListenableBuilder<double>(
+                  valueListenable: _offset,
+                  builder: (context, offset, _) {
+                    final t = ((offset - 70) / 40).clamp(0.0, 1.0);
+                    return IgnorePointer(
+                      ignoring: t < 1,
+                      child: FrostedBar(
+                        opacity: (offset / 24).clamp(0.0, 1.0),
+                        topLine: false,
+                        bottomLine: true,
+                        child: SizedBox(
+                          height: padding.top + 44,
+                          child: Padding(
+                            padding: EdgeInsets.only(top: padding.top),
+                            child: Center(
+                              child: Opacity(
+                                opacity: t,
+                                child: Text('Inicio', style: AppText.headline.copyWith(fontSize: 17)),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
               ),
             ],
           );
@@ -93,35 +162,37 @@ class HomeScreen extends StatelessWidget {
   List<Widget> _sections(BuildContext context, List<Song> library, HomePicks picks) {
     final history = picks.hasHistory;
     final lists = playlists.all;
+    const card = 150.0;
+    const artist = 112.0;
     return [
       _QuickActions(library: library),
       if (picks.recent.isNotEmpty)
         _Section(
           title: 'Escuchadas recientemente',
-          height: 196,
+          height: MediaCard.heightFor(context, card),
           itemCount: picks.recent.length,
-          itemBuilder: (context, i) => _SongCard(songs: picks.recent, index: i),
+          itemBuilder: (context, i) => _SongCard(songs: picks.recent, index: i, size: card),
         ),
       if (picks.topAlbums.isNotEmpty)
         _Section(
           title: history ? 'Tus álbumes principales' : 'Álbumes recientes',
-          height: 196,
+          height: MediaCard.heightFor(context, card),
           itemCount: picks.topAlbums.length,
-          itemBuilder: (context, i) => AlbumCard(album: picks.topAlbums[i], size: 140),
+          itemBuilder: (context, i) => AlbumCard(album: picks.topAlbums[i], size: card),
         ),
       if (picks.topArtists.isNotEmpty)
         _Section(
           title: history ? 'Artistas principales' : 'Tus artistas',
-          height: 150,
+          height: MediaCard.heightFor(context, artist, withSubtitle: false),
           itemCount: picks.topArtists.length,
-          itemBuilder: (context, i) => _ArtistCircle(artist: picks.topArtists[i]),
+          itemBuilder: (context, i) => _ArtistCircle(artist: picks.topArtists[i], size: artist),
         ),
       if (lists.isNotEmpty)
         _Section(
           title: 'Tus listas',
-          height: 196,
+          height: MediaCard.heightFor(context, card),
           itemCount: lists.length,
-          itemBuilder: (context, i) => _PlaylistCard(playlist: lists[i], library: libraryIndex.value),
+          itemBuilder: (context, i) => _PlaylistCard(playlist: lists[i], library: libraryIndex.value, size: card),
         ),
       if (picks.topSongs.isNotEmpty)
         _TopSongs(title: history ? 'Más escuchadas' : 'Agregadas recientemente', songs: picks.topSongs),
@@ -129,7 +200,7 @@ class HomeScreen extends StatelessWidget {
   }
 }
 
-/// Encabezado con el saludo, la fecha y un degradado del color de la hora del día.
+/// Encabezado con la fecha, el saludo y el acceso a los ajustes.
 class _Greeting extends StatefulWidget {
   const _Greeting();
 
@@ -170,55 +241,93 @@ class _GreetingState extends State<_Greeting> {
     super.dispose();
   }
 
-  ({IconData icon, Color color}) get _mood => moodFor(_now);
+  // Se crea como `const`: escucha el nombre por su cuenta para cambiar apenas se guarda.
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(listenable: uiSettings, builder: (context, _) => _build(context));
+
+  Widget _build(BuildContext context) {
+    final mood = moodFor(_now);
+    final name = uiSettings.name;
+    final greeting = greetingFor(_now);
+    final date = '${_days[_now.weekday - 1]}, ${_now.day} de ${_months[_now.month - 1]}';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 14, 16, 18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(mood.icon, color: mood.color, size: 18),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  date.toUpperCase(),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppText.eyebrow.copyWith(color: context.textMuted),
+                ),
+              ),
+              _Avatar(name: name),
+            ],
+          ),
+          const SizedBox(height: 2),
+          Pressable(
+            onTap: () => askUserName(context),
+            scale: 0.98,
+            semanticLabel: name.isEmpty ? 'Decirme tu nombre' : 'Cambiar tu nombre',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // En horizontal sobra ancho y falta alto: el saludo va en una línea.
+                Text(
+                  name.isEmpty
+                      ? greeting
+                      : context.isLandscape
+                          ? '$greeting, $name'
+                          : '$greeting,\n$name',
+                  style: AppText.largeTitle,
+                ),
+                if (name.isEmpty) ...[
+                  const SizedBox(height: 6),
+                  Text('Toca aquí para decirme tu nombre', style: AppText.subhead.copyWith(color: context.accent)),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Círculo con la inicial del nombre: abre los ajustes.
+class _Avatar extends StatelessWidget {
+  const _Avatar({required this.name});
+
+  final String name;
 
   @override
   Widget build(BuildContext context) {
-    final mood = _mood;
-    final name = uiSettings.name;
-    final greeting = greetingFor(_now);
-    final date = '${_days[_now.weekday - 1]} ${_now.day} de ${_months[_now.month - 1]}';
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 12, 8, 20),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: GestureDetector(
-              onTap: () => askUserName(context),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Icon(mood.icon, color: mood.color, size: 22),
-                      const SizedBox(width: 8),
-                      Text(
-                        date[0].toUpperCase() + date.substring(1),
-                        style: TextStyle(color: context.textMuted, fontWeight: FontWeight.w600),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    name.isEmpty ? greeting : '$greeting,\n$name',
-                    style: const TextStyle(fontSize: 32, fontWeight: FontWeight.bold, height: 1.1),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    name.isEmpty ? 'Toca aquí para decirme tu nombre' : '¿Qué quieres escuchar hoy?',
-                    style: TextStyle(color: context.textMuted),
-                  ),
-                ],
-              ),
-            ),
+    final initial = name.isEmpty ? null : name.characters.first.toUpperCase();
+    return IconButton(
+      tooltip: 'Ajustes',
+      onPressed: () => showAppSettings(context),
+      padding: EdgeInsets.zero,
+      icon: Container(
+        width: 36,
+        height: 36,
+        alignment: Alignment.center,
+        decoration: const BoxDecoration(
+          shape: BoxShape.circle,
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xffa1a1aa), Color(0xff6b6b73)],
           ),
-          IconButton(
-            tooltip: 'Ajustes',
-            icon: const Icon(Icons.settings_outlined),
-            onPressed: () => showAppSettings(context),
-          ),
-        ],
+        ),
+        child: initial == null
+            ? const Icon(Icons.person_rounded, color: Colors.white, size: 22)
+            : Text(initial, style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w700)),
       ),
     );
   }
@@ -256,27 +365,32 @@ class _QuickActions extends StatelessWidget {
   Widget build(BuildContext context) {
     final favorites = playlists.favorites;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-      child: Row(
-        children: [
-          Expanded(
-            child: FilledButton.tonalIcon(
-              onPressed: () => player.playQueue(library, Random().nextInt(library.length), shuffle: true),
-              icon: const Icon(Icons.shuffle_rounded),
-              label: const Text('Aleatorio'),
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: FilledButton.tonalIcon(
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(builder: (_) => PlaylistScreen(playlistId: favorites.id)),
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+      // En pantallas anchas los botones no se estiran de lado a lado.
+      child: Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 560),
+          child: Row(
+            children: [
+              Expanded(
+                child: ActionButton(
+                  icon: Icons.shuffle_rounded,
+                  label: 'Aleatorio',
+                  onPressed: () => player.playQueue(library, Random().nextInt(library.length), shuffle: true),
+                ),
               ),
-              icon: const Icon(Icons.favorite_rounded, color: kAccent),
-              label: const Text('Favoritas'),
-            ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: ActionButton(
+                  icon: Icons.favorite_rounded,
+                  label: 'Favoritas',
+                  onPressed: () => Navigator.of(context).push(PlaylistScreen.route(favorites.id)),
+                ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -296,122 +410,70 @@ class _Section extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _SectionTitle(title),
-        SizedBox(
-          height: height,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            itemCount: itemCount,
-            separatorBuilder: (_, __) => const SizedBox(width: 14),
-            itemBuilder: itemBuilder,
-          ),
-        ),
+        SectionHeader(title: title),
+        Shelf(height: height, itemCount: itemCount, itemBuilder: itemBuilder),
       ],
     );
   }
 }
 
-class _SectionTitle extends StatelessWidget {
-  const _SectionTitle(this.title);
-
-  final String title;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.fromLTRB(20, 20, 20, 10),
-        child: Text(title, style: const TextStyle(fontSize: 21, fontWeight: FontWeight.bold)),
-      );
-}
-
 class _SongCard extends StatelessWidget {
-  const _SongCard({required this.songs, required this.index});
+  const _SongCard({required this.songs, required this.index, required this.size});
 
   final List<Song> songs;
   final int index;
+  final double size;
 
   @override
   Widget build(BuildContext context) {
     final song = songs[index];
-    return InkWell(
-      borderRadius: BorderRadius.circular(8),
+    return MediaCard(
+      width: size,
+      cover: Artwork(path: song.path, size: size, radius: 10),
+      title: song.title,
+      subtitle: song.artist,
       onTap: () => player.playQueue(songs, index, shuffle: false),
-      child: SizedBox(
-        width: 140,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Artwork(path: song.path, size: 140, radius: 8),
-            const SizedBox(height: 6),
-            Text(song.title,
-                maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
-            Text(song.artist,
-                maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: context.textMuted, fontSize: 13)),
-          ],
-        ),
-      ),
+      onLongPress: () => showSongActions(context, [song], song.title),
     );
   }
 }
 
 class _ArtistCircle extends StatelessWidget {
-  const _ArtistCircle({required this.artist});
+  const _ArtistCircle({required this.artist, required this.size});
 
   final Artist artist;
+  final double size;
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(60),
-      onTap: () => Navigator.of(context).push(
-        MaterialPageRoute<void>(builder: (_) => ArtistScreen(artist: artist)),
-      ),
-      child: SizedBox(
-        width: 104,
-        child: Column(
-          children: [
-            ClipOval(child: Artwork(path: artist.coverPath, size: 104, radius: 0)),
-            const SizedBox(height: 8),
-            Text(artist.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.center,
-                style: const TextStyle(fontWeight: FontWeight.w600)),
-          ],
-        ),
-      ),
+    return MediaCard(
+      width: size,
+      centered: true,
+      cover: Artwork(path: artist.coverPath, size: size, radius: size / 2),
+      title: artist.name,
+      onTap: () => Navigator.of(context).push(ArtistScreen.route(artist)),
+      onLongPress: () => showSongActions(context, freshSongs(artist.songs), artist.name),
     );
   }
 }
 
 class _PlaylistCard extends StatelessWidget {
-  const _PlaylistCard({required this.playlist, required this.library});
+  const _PlaylistCard({required this.playlist, required this.library, required this.size});
 
   final Playlist playlist;
   final Map<String, Song> library;
+  final double size;
 
   @override
   Widget build(BuildContext context) {
-    final count = PlaylistStore.songsOf(playlist, library).length;
-    return InkWell(
-      borderRadius: BorderRadius.circular(8),
-      onTap: () => Navigator.of(context).push(
-        MaterialPageRoute<void>(builder: (_) => PlaylistScreen(playlistId: playlist.id)),
-      ),
-      child: SizedBox(
-        width: 140,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            PlaylistCover(playlist: playlist, size: 140, radius: 8),
-            const SizedBox(height: 6),
-            Text(playlist.name,
-                maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
-            Text('$count ${count == 1 ? 'canción' : 'canciones'}',
-                style: TextStyle(color: context.textMuted, fontSize: 13)),
-          ],
-        ),
-      ),
+    final songs = PlaylistStore.songsOf(playlist, library);
+    return MediaCard(
+      width: size,
+      cover: PlaylistCover(playlist: playlist, size: size, radius: 10),
+      title: playlist.name,
+      subtitle: countLabel(songs.length),
+      onTap: () => Navigator.of(context).push(PlaylistScreen.route(playlist.id)),
+      onLongPress: songs.isEmpty ? null : () => showSongActions(context, songs, playlist.name),
     );
   }
 }
@@ -424,52 +486,21 @@ class _TopSongs extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    String? subtitle(Song s) {
+      final plays = playStats.count(s.path);
+      if (plays == 0) return null;
+      return '${s.artist} · $plays ${plays == 1 ? 'reproducción' : 'reproducciones'}';
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _SectionTitle(title),
-        Builder(
-          builder: (context) => Column(
-            children: [
-              for (var i = 0; i < songs.length; i++)
-                SongTile(
-                  queue: songs,
-                  index: i,
-                  subtitle: playStats.count(songs[i].path) > 0
-                      ? '${songs[i].artist} · ${playStats.count(songs[i].path)} '
-                          '${playStats.count(songs[i].path) == 1 ? 'reproducción' : 'reproducciones'}'
-                      : null,
-                ),
-            ],
-          ),
-        ),
+        SectionHeader(title: title, padding: const EdgeInsets.fromLTRB(20, 28, 20, 4)),
+        for (var i = 0; i < songs.length; i++)
+          SongTile(queue: songs, index: i, subtitle: subtitle(songs[i]), separator: i < songs.length - 1),
       ],
     );
   }
-}
-
-class _EmptyHome extends StatelessWidget {
-  const _EmptyHome({required this.onOpenLibrary});
-
-  final VoidCallback onOpenLibrary;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(Icons.library_music_outlined, size: 64, color: context.textFaint),
-            const SizedBox(height: 16),
-            const Text('Aquí verás tu música favorita', style: TextStyle(fontSize: 18)),
-            const SizedBox(height: 8),
-            Text('Cuando la biblioteca termine de cargar, o agregues una carpeta con canciones.',
-                textAlign: TextAlign.center, style: TextStyle(color: context.textMuted)),
-            const SizedBox(height: 16),
-            FilledButton.tonal(onPressed: onOpenLibrary, child: const Text('Ir a la biblioteca')),
-          ],
-        ),
-      );
 }
 
 /// Ícono y color de la hora del día: sol por la mañana, atardecer por la tarde, luna de noche.
@@ -505,13 +536,14 @@ class _MoodBackdropState extends State<_MoodBackdrop> {
   @override
   Widget build(BuildContext context) {
     final color = moodFor(DateTime.now()).color;
+    final strength = context.isDark ? 0.34 : 0.24;
     return AnimatedContainer(
       duration: animations.duration(AnimationKind.screens, const Duration(milliseconds: 800)),
       decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: [color.withValues(alpha: 0.4), color.withValues(alpha: 0)],
+          colors: [color.withValues(alpha: strength), color.withValues(alpha: 0)],
         ),
       ),
     );

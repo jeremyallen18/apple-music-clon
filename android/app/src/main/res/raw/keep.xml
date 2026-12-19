@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Evita que el build de release elimine el ícono de la notificación -->
+<!-- Evita que el build de release elimine íconos que solo se buscan por nombre:
+     el de la notificación y los de los botones de audio_service. Sin estos
+     últimos, el plugin falla al actualizar el estado y Android no muestra los
+     controles de reproducción. -->
 <resources xmlns:tools="http://schemas.android.com/tools"
-    tools:keep="@drawable/ic_stat_music" />
+    tools:keep="@drawable/ic_stat_music,@drawable/audio_service_*" />

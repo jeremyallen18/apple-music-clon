@@ -1,12 +1,9 @@
-import 'dart:isolate';
-
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 
-import '../utils/theme_colors.dart';
-import '../main.dart';
+import '../models/collections.dart';
 import '../models/song.dart';
 import '../services/artwork_colors.dart';
 import '../services/cover_image.dart';
@@ -15,7 +12,13 @@ import '../services/library_index.dart';
 import '../services/library_service.dart';
 import '../services/player_controller.dart';
 import '../services/tag_editor.dart';
+import '../utils/app_theme.dart';
+import '../utils/layout.dart';
+import '../utils/theme_colors.dart';
 import '../widgets/artwork.dart';
+import '../widgets/collection_view.dart';
+import '../widgets/grouped_list.dart';
+import '../widgets/song_actions.dart';
 import '../widgets/tag_suggestions.dart';
 
 /// Formulario para cambiar título, artista, álbum, año, pista, género y portada.
@@ -47,6 +50,22 @@ class _EditTagsScreenState extends State<EditTagsScreen> {
   bool _removeCover = false;
   bool _saving = false;
 
+  /// Falso en los WAV, que no guardan portada.
+  late final bool _canCover = TagEditor.supportsCover(widget.song.path);
+
+  /// Las demás canciones del álbum, y cuáles de ellas pueden recibir la portada.
+  late final List<Song> _albumOthers = otherSongsOfAlbum(widget.song, libraryIndex.value.values);
+  late final List<Song> _albumSongs = [
+    for (final s in _albumOthers)
+      if (TagEditor.canEdit(s.path) && TagEditor.supportsCover(s.path)) s,
+  ];
+  bool _applyToAlbum = true;
+
+  /// Cuántas canciones del álbum ya tienen la portada mientras se guarda (null si no se está aplicando).
+  int? _albumProgress;
+
+  bool get _offerAlbum => _canCover && (_newCover != null || _removeCover) && _albumSongs.isNotEmpty;
+
   /// Los textos de "desconocido" no son datos reales: el campo empieza vacío.
   static String _known(String value, String unknown) => value == unknown ? '' : value;
 
@@ -59,18 +78,21 @@ class _EditTagsScreenState extends State<EditTagsScreen> {
   }
 
   Future<void> _pickCover() async {
-    final file = await FilePicker.pickFile(type: FileType.image, dialogTitle: 'Elige una portada');
-    if (file == null) return;
-    final raw = await file.readAsBytes();
     final Uint8List bytes;
     try {
+      final file = await FilePicker.pickFile(type: FileType.image, dialogTitle: 'Elige una portada');
+      if (file == null) return;
       // Una foto de la cámara puede medir 4000 px: se recorta y reduce igual que las descargadas.
-      bytes = await Isolate.run(() => prepareCover(raw));
+      bytes = await prepareCoverInBackground(await file.readAsBytes());
     } on FormatException {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('Ese archivo no es una imagen válida.')));
+        showToast(ScaffoldMessenger.of(context), 'No se pudo leer esa imagen. Prueba con una foto JPG o PNG.');
       }
+      return;
+    } catch (e) {
+      // Sin este aviso, un error al elegir o leer la foto se perdía y no pasaba nada.
+      debugPrint('No se pudo abrir la imagen elegida: $e');
+      if (mounted) showToast(ScaffoldMessenger.of(context), 'No se pudo abrir esa imagen.');
       return;
     }
     if (!mounted) return;
@@ -91,7 +113,7 @@ class _EditTagsScreenState extends State<EditTagsScreen> {
       if (s.year != null) _year.text = '${s.year}';
       if (s.trackNumber != null) _track.text = '${s.trackNumber}';
       if (s.genre != null && s.genre!.isNotEmpty) _genres.text = s.genre!;
-      if (cover != null) {
+      if (cover != null && _canCover) {
         _newCover = cover;
         _removeCover = false;
       }
@@ -108,6 +130,7 @@ class _EditTagsScreenState extends State<EditTagsScreen> {
     FocusScope.of(context).unfocus();
     final messenger = ScaffoldMessenger.of(context);
     final navigator = Navigator.of(context);
+    final toAlbum = _offerAlbum && _applyToAlbum;
     setState(() => _saving = true);
     try {
       if (!await TagEditor.requestWriteAccess()) {
@@ -136,16 +159,62 @@ class _EditTagsScreenState extends State<EditTagsScreen> {
       }
       updateSong(updated);
       player.songUpdated(updated);
-      navigator.pop();
-      messenger.showSnackBar(const SnackBar(content: Text('Datos guardados')));
+      final failed = toAlbum ? await _applyCoverToAlbum(_newCover) : 0;
+      if (mounted) navigator.pop();
+      showToast(messenger, toAlbum ? _albumResult(failed) : 'Datos guardados');
     } on TagEditException catch (e) {
-      messenger.showSnackBar(SnackBar(content: Text(e.message)));
+      showToast(messenger, e.message);
     } catch (e) {
       debugPrint('No se pudieron guardar las etiquetas: $e');
-      messenger.showSnackBar(const SnackBar(content: Text('No se pudieron guardar los datos.')));
+      showToast(messenger, 'No se pudieron guardar los datos.');
     } finally {
-      if (mounted) setState(() => _saving = false);
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _albumProgress = null;
+        });
+      }
     }
+  }
+
+  /// Pone [cover] en las demás canciones del álbum (null les quita la portada).
+  /// Solo cambia la imagen: letras y demás datos de cada archivo quedan igual.
+  /// Devuelve cuántas no se pudieron cambiar.
+  Future<int> _applyCoverToAlbum(Uint8List? cover) async {
+    final saved = <Song>[];
+    for (final (i, s) in _albumSongs.indexed) {
+      if (mounted) setState(() => _albumProgress = i);
+      try {
+        final updated = await player.withFileReleased(s.path, () => TagEditor.saveCover(s, cover));
+        ArtworkColors.forget(s.path);
+        LibraryService.artworkUpdated(s.path);
+        player.songUpdated(updated);
+        saved.add(updated);
+      } catch (e) {
+        debugPrint('No se pudo cambiar la portada de ${s.path}: $e');
+      }
+    }
+    updateSongs(saved); // Un solo aviso a la biblioteca para todo el álbum.
+    return _albumSongs.length - saved.length;
+  }
+
+  String _albumResult(int failed) => switch (failed) {
+        0 => _newCover != null ? 'Portada aplicada a todo el álbum' : 'Portada quitada de todo el álbum',
+        1 => 'Datos guardados. 1 canción del álbum no se pudo cambiar.',
+        _ => 'Datos guardados. $failed canciones del álbum no se pudieron cambiar.',
+      };
+
+  String _albumNote() {
+    final n = _albumSongs.length;
+    if (_albumProgress != null) return 'Guardando en el álbum: ${_albumProgress! + 1} de $n…';
+    if (!_applyToAlbum) return 'Solo cambia esta canción.';
+    final removing = _newCover == null;
+    final note = n == 1
+        ? 'La otra canción del álbum también ${removing ? 'quedará sin portada' : 'tendrá esta portada'}.'
+        : 'Las otras $n canciones del álbum también ${removing ? 'quedarán sin portada' : 'tendrán esta portada'}.';
+    final skipped = _albumOthers.length - n;
+    if (skipped == 0) return note;
+    return '$note ${skipped == 1 ? '1 canción no admite' : '$skipped canciones no admiten'} portada.';
   }
 
   Future<void> _explainPermission() => showDialog<void>(
@@ -171,93 +240,160 @@ class _EditTagsScreenState extends State<EditTagsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    const coverSize = 168.0;
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Editar datos'),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 8),
-            child: _saving
-                ? const Padding(
-                    padding: EdgeInsets.all(14),
-                    child: SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2)),
-                  )
-                : TextButton(onPressed: _save, child: const Text('Guardar')),
-          ),
-        ],
-      ),
-      body: AbsorbPointer(
-        absorbing: _saving,
-        child: Form(
-          key: _formKey,
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
-            children: [
-              Center(
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(10),
-                  child: SizedBox.square(
-                    dimension: coverSize,
-                    child: _newCover != null
-                        ? Image.memory(_newCover!, fit: BoxFit.cover)
-                        : _removeCover
-                            ? ColoredBox(
-                                color: context.placeholder,
-                                child: Icon(Icons.music_note_rounded, size: 72, color: context.textFaint),
+    const coverSize = 116.0;
+    final cover = _newCover != null
+        ? Image.memory(_newCover!, width: coverSize, height: coverSize, fit: BoxFit.cover)
+        : _removeCover
+            ? Container(
+                width: coverSize,
+                height: coverSize,
+                color: context.placeholder,
+                child: Icon(Icons.music_note_rounded, size: 52, color: context.textFaint),
+              )
+            : Artwork(path: widget.song.path, size: coverSize, radius: 0);
+    // Mientras se guarda no se puede salir: al terminar, la pantalla se cierra sola.
+    return PopScope(
+      canPop: !_saving,
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Editar datos'),
+          actions: [
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: _saving
+                  ? const Padding(
+                      padding: EdgeInsets.all(14),
+                      child: SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2)),
+                    )
+                  : TextButton(
+                      onPressed: _save,
+                      child: const Text('Guardar', style: TextStyle(fontWeight: FontWeight.w700)),
+                    ),
+            ),
+          ],
+        ),
+        body: AbsorbPointer(
+          absorbing: _saving,
+          child: Form(
+            key: _formKey,
+            // Todo el formulario existe a la vez (sin ListView): así se validan
+            // también los campos que quedaron fuera de la pantalla.
+            child: SingleChildScrollView(
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              padding: readableSides(context, MediaQuery.sizeOf(context).width) +
+                  EdgeInsets.fromLTRB(20, 12, 20, 32 + MediaQuery.paddingOf(context).bottom),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Semantics(
+                        button: true,
+                        enabled: _canCover,
+                        label: 'Cambiar portada',
+                        child: GestureDetector(
+                          onTap: _canCover ? _pickCover : null,
+                          child: CoverShadow(radius: 10, child: cover),
+                        ),
+                      ),
+                      const SizedBox(width: 20),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('Portada', style: AppText.headline),
+                            const SizedBox(height: 8),
+                            FilledButton.tonalIcon(
+                              onPressed: _canCover ? _pickCover : null,
+                              style: FilledButton.styleFrom(
+                                minimumSize: const Size(0, 40),
+                                backgroundColor: context.fill,
+                                foregroundColor: context.accent,
+                              ),
+                              icon: const Icon(Icons.image_rounded, size: 20),
+                              label: const Text('Cambiar portada'),
+                            ),
+                            const SizedBox(height: 4),
+                            if (_canCover)
+                              TextButton.icon(
+                                onPressed: _removeCover ? null : _clearCover,
+                                style: TextButton.styleFrom(foregroundColor: context.textSecondary),
+                                icon: const Icon(Icons.hide_image_outlined, size: 20),
+                                label: const Text('Quitar'),
                               )
-                            : Artwork(path: widget.song.path, size: coverSize, radius: 0),
+                            else
+                              Padding(
+                                padding: const EdgeInsets.only(top: 6),
+                                child: Text(
+                                  'Los archivos WAV no guardan portada.',
+                                  style: AppText.footnote.copyWith(color: context.textSecondary),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  TextButton.icon(
-                    onPressed: _pickCover,
-                    icon: const Icon(Icons.image_rounded),
-                    label: const Text('Cambiar portada'),
+                  if (_offerAlbum) ...[
+                    const SizedBox(height: 16),
+                    Material(
+                      color: context.fill,
+                      borderRadius: BorderRadius.circular(12),
+                      clipBehavior: Clip.antiAlias,
+                      child: Column(
+                        children: [
+                          SettingsSwitchRow(
+                            title: 'Aplicar a todo el álbum',
+                            subtitle: _albumNote(),
+                            value: _applyToAlbum,
+                            onChanged: (v) => setState(() => _applyToAlbum = v),
+                          ),
+                          if (_albumProgress != null)
+                            LinearProgressIndicator(value: _albumProgress! / _albumSongs.length, minHeight: 3),
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 24),
+                  _field(_title, 'Título',
+                      validator: (v) => (v == null || v.trim().isEmpty) ? 'El título no puede quedar vacío' : null),
+                  _field(_artist, 'Artista'),
+                  _field(_album, 'Álbum'),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(child: _number(_year, 'Año', max: 9999)),
+                      const SizedBox(width: 12),
+                      Expanded(child: _number(_track, 'N.º de pista', max: 999)),
+                    ],
                   ),
-                  TextButton.icon(
-                    onPressed: _removeCover ? null : _clearCover,
-                    style: TextButton.styleFrom(foregroundColor: context.textSecondary),
-                    icon: const Icon(Icons.hide_image_rounded),
-                    label: const Text('Quitar'),
+                  _field(_genres, 'Género', helper: 'Separa varios con comas'),
+                  const SizedBox(height: 4),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(Icons.folder_outlined, size: 16, color: context.textFaint),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(widget.song.path, style: AppText.caption.copyWith(color: context.textFaint)),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 28),
+                  TagSuggestionsPanel(
+                    query: () => SearchQuery.fromFields(
+                      title: _title.text,
+                      artist: _artist.text,
+                      album: _album.text,
+                      duration: widget.song.duration,
+                    ),
+                    formChanges: Listenable.merge([_title, _artist, _album]),
+                    onApply: _applySuggestion,
+                    search: widget.search,
                   ),
                 ],
               ),
-              const SizedBox(height: 8),
-              TagSuggestionsPanel(
-                query: () => SearchQuery.fromFields(
-                  title: _title.text,
-                  artist: _artist.text,
-                  album: _album.text,
-                  duration: widget.song.duration,
-                ),
-                formChanges: Listenable.merge([_title, _artist, _album]),
-                onApply: _applySuggestion,
-                search: widget.search,
-              ),
-              const Divider(height: 32),
-              _field(_title, 'Título',
-                  validator: (v) => (v == null || v.trim().isEmpty) ? 'El título no puede quedar vacío' : null),
-              _field(_artist, 'Artista'),
-              _field(_album, 'Álbum'),
-              Row(
-                children: [
-                  Expanded(child: _number(_year, 'Año', max: 9999)),
-                  const SizedBox(width: 16),
-                  Expanded(child: _number(_track, 'N.º de pista', max: 999)),
-                ],
-              ),
-              _field(_genres, 'Género', helper: 'Separa varios con comas'),
-              const SizedBox(height: 12),
-              Text(
-                widget.song.path,
-                style: TextStyle(color: context.textFaint, fontSize: 12),
-              ),
-            ],
+            ),
           ),
         ),
       ),
@@ -272,8 +408,7 @@ class _EditTagsScreenState extends State<EditTagsScreen> {
           validator: validator,
           textCapitalization: TextCapitalization.sentences,
           textInputAction: TextInputAction.next,
-          cursorColor: kAccent,
-          decoration: InputDecoration(labelText: label, helperText: helper, border: const OutlineInputBorder()),
+          decoration: InputDecoration(labelText: label, helperText: helper),
         ),
       );
 
@@ -284,13 +419,12 @@ class _EditTagsScreenState extends State<EditTagsScreen> {
           keyboardType: TextInputType.number,
           inputFormatters: [FilteringTextInputFormatter.digitsOnly],
           textInputAction: TextInputAction.next,
-          cursorColor: kAccent,
           validator: (v) {
             final n = int.tryParse(v?.trim() ?? '');
             if (v != null && v.trim().isNotEmpty && (n == null || n < 1 || n > max)) return 'Número no válido';
             return null;
           },
-          decoration: InputDecoration(labelText: label, border: const OutlineInputBorder()),
+          decoration: InputDecoration(labelText: label),
         ),
       );
 }

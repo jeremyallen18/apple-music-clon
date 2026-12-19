@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'screens/home_shell.dart';
 import 'services/animation_settings.dart';
@@ -9,10 +10,15 @@ import 'services/play_stats.dart';
 import 'services/player_controller.dart';
 import 'services/playlist_store.dart';
 import 'services/ui_settings.dart';
+import 'utils/app_theme.dart';
+
+export 'utils/app_theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   _limitImageCache();
+  // La app se dibuja detrás de las barras del sistema (de borde a borde).
+  SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   // Lo que no depende entre sí se carga a la vez para abrir antes.
   await Future.wait([
     animations.load(),
@@ -47,40 +53,18 @@ class _MemoryPressureObserver with WidgetsBindingObserver {
   }
 }
 
-const kAccent = Color(0xfffc3c44);
-
-/// Tema de la app en modo claro u oscuro.
-ThemeData buildTheme(Brightness brightness) {
-  final dark = brightness == Brightness.dark;
-  return ThemeData(
-    brightness: brightness,
-    colorScheme: ColorScheme.fromSeed(
-      seedColor: kAccent,
-      brightness: brightness,
-      primary: kAccent,
-      surface: dark ? const Color(0xff161618) : const Color(0xfff7f7f9),
-    ),
-    scaffoldBackgroundColor: dark ? const Color(0xff161618) : const Color(0xfff7f7f9),
-    appBarTheme: const AppBarTheme(
-      backgroundColor: Colors.transparent,
-      elevation: 0,
-      scrolledUnderElevation: 0,
-    ),
-  );
-}
-
-final kLightTheme = buildTheme(Brightness.light);
-final kDarkTheme = buildTheme(Brightness.dark);
-
 /// Mantiene oscuro lo que va sobre los colores de la portada (reproductor, letra),
-/// aunque la app esté en modo claro.
+/// aunque la app esté en modo claro. También aclara los íconos de las barras del sistema.
 class AlwaysDark extends StatelessWidget {
   const AlwaysDark({super.key, required this.child});
 
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => Theme(data: kDarkTheme, child: child);
+  Widget build(BuildContext context) => AnnotatedRegion<SystemUiOverlayStyle>(
+        value: systemBarsFor(Brightness.dark),
+        child: Theme(data: kDarkTheme, child: child),
+      );
 }
 
 class MusicPlayerApp extends StatelessWidget {
@@ -91,11 +75,16 @@ class MusicPlayerApp extends StatelessWidget {
     return ListenableBuilder(
       listenable: uiSettings,
       builder: (context, _) => MaterialApp(
-        title: 'Reproductor',
+        title: 'Música',
         debugShowCheckedModeBanner: false,
         theme: kLightTheme,
         darkTheme: kDarkTheme,
         themeMode: uiSettings.themeMode,
+        // Íconos de las barras del sistema según el tema en uso.
+        builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
+          value: systemBarsFor(Theme.of(context).brightness),
+          child: child!,
+        ),
         home: const HomeShell(),
       ),
     );

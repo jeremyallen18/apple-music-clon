@@ -50,3 +50,14 @@ String sortKey(String text) {
   }
   return codes == null ? lower : String.fromCharCodes(codes);
 }
+
+/// "1 canción", "12 canciones" (o con otras palabras).
+String countLabel(int n, [String one = 'canción', String many = 'canciones']) => '$n ${n == 1 ? one : many}';
+
+/// Duración total legible: "45 minutos", "1 h 12 min".
+String totalDurationLabel(Duration d) {
+  final minutes = d.inMinutes;
+  if (minutes < 60) return countLabel(minutes, 'minuto', 'minutos');
+  final h = minutes ~/ 60, m = minutes % 60;
+  return m == 0 ? '$h h' : '$h h $m min';
+}

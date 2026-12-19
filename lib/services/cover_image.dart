@@ -1,3 +1,4 @@
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:image/image.dart' as img;
@@ -5,6 +6,13 @@ import 'package:image/image.dart' as img;
 /// Lado máximo de una portada guardada en el archivo: nítida en pantalla
 /// completa sin inflar demasiado el tamaño de la canción.
 const kCoverSize = 1000;
+
+/// [prepareCover] en otro isolate, para no trabar la pantalla con una foto grande.
+///
+/// Debe ser una función de nivel superior: un closure creado dentro de un
+/// método de instancia (por ejemplo, de un State) puede llevarse `this`, y
+/// el envío al otro isolate falla con "object is unsendable".
+Future<Uint8List> prepareCoverInBackground(Uint8List bytes) => Isolate.run(() => prepareCover(bytes));
 
 /// Ajusta una imagen descargada para usarla como portada.
 ///

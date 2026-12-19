@@ -1,11 +1,14 @@
 import 'package:flutter/material.dart';
 
-import '../utils/theme_colors.dart';
 import '../models/collections.dart';
 import '../screens/album_screen.dart';
+import '../services/library_index.dart';
 import 'artwork.dart';
+import 'media_card.dart';
+import 'song_actions.dart';
 
-/// Portada con título y artista. Al tocarla abre el álbum.
+/// Portada con título y artista. Al tocarla abre el álbum; al mantenerla
+/// presionada muestra sus acciones (cola, listas).
 class AlbumCard extends StatelessWidget {
   const AlbumCard({super.key, required this.album, required this.size, this.subtitle});
 
@@ -17,25 +20,13 @@ class AlbumCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(8),
-      onTap: () => Navigator.of(context).push(
-        MaterialPageRoute<void>(builder: (_) => AlbumScreen(album: album)),
-      ),
-      child: SizedBox(
-        width: size,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Artwork(path: album.coverPath, size: size, radius: 8),
-            const SizedBox(height: 6),
-            Text(album.title,
-                maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
-            Text(subtitle ?? album.artist,
-                maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: context.textMuted, fontSize: 13)),
-          ],
-        ),
-      ),
+    return MediaCard(
+      width: size,
+      cover: Artwork(path: album.coverPath, size: size, radius: 10),
+      title: album.title,
+      subtitle: subtitle ?? album.artist,
+      onTap: () => Navigator.of(context).push(AlbumScreen.route(album)),
+      onLongPress: () => showSongActions(context, freshSongs(album.songs), album.title),
     );
   }
 }

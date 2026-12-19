@@ -89,7 +89,8 @@ class Song {
         duration: j['d'] == null ? null : Duration(milliseconds: j['d'] as int),
         trackNumber: j['tn'] as int?,
         discNumber: j['dn'] as int?,
-        year: j['y'] as int?,
+        // Las cachés guardadas antes de corregir el lector traen el año 0 de los MP3 sin año.
+        year: switch (j['y']) { final int y when y > 0 => y, _ => null },
         modifiedMs: j['m'] as int? ?? 0,
         size: j['s'] as int? ?? 0,
         genres: [for (final g in j['g'] as List? ?? const []) g as String],

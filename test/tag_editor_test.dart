@@ -7,6 +7,8 @@ import 'package:musicplayer/models/song.dart';
 import 'package:musicplayer/services/library_service.dart';
 import 'package:musicplayer/services/tag_editor.dart';
 
+import 'audio_fixtures.dart';
+
 /// WAV válido de medio segundo de silencio (8 kHz, mono, 16 bits), sin etiquetas.
 Uint8List silentWav() {
   const samples = 4000;
@@ -88,18 +90,108 @@ void main() {
   });
 
   test('a un MP3 sin etiquetas se le agrega una cabecera ID3', () {
-    final frames = BytesBuilder();
-    for (var i = 0; i < 80; i++) {
-      frames
-        ..add([0xFF, 0xFB, 0x90, 0x64]) // MPEG-1 capa III, 128 kbps, 44.1 kHz.
-        ..add(Uint8List(413));
-    }
-    final file = File('${dir.path}/sin_tags.mp3')..writeAsBytesSync(frames.toBytes());
+    final file = File('${dir.path}/sin_tags.mp3')..writeAsBytesSync(silentMp3());
     final after = TagEditor.saveSync(songAt(file), const TagEdit(title: 'Hola', artist: 'Ana', album: ''), tmp);
     expect(after.title, 'Hola');
     expect(after.artist, 'Ana');
     expect(after.album, kUnknownAlbum);
     expect(String.fromCharCodes(file.readAsBytesSync().take(3)), 'ID3');
+  });
+
+  test('guarda la portada en un MP3, la reemplaza y la quita', () {
+    final file = File('${dir.path}/con_portada.mp3')..writeAsBytesSync(silentMp3());
+    Uint8List jpeg(int fill) => Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, ...List.filled(3000, fill), 0xFF, 0xD9]);
+    List<Picture> pictures() => readMetadata(file, getImage: true).pictures;
+
+    final first = jpeg(1);
+    var song = TagEditor.saveSync(songAt(file), TagEdit(title: 'Hola', artist: 'Ana', album: 'Uno', cover: first), tmp);
+    expect(pictures().single.bytes, first);
+    expect(pictures().single.mimetype, 'image/jpeg');
+    expect(song.title, 'Hola');
+
+    final second = jpeg(2);
+    song = TagEditor.saveSync(song, TagEdit(title: 'Hola', artist: 'Ana', album: 'Uno', cover: second), tmp);
+    expect(pictures().single.bytes, second); // Reemplaza, no agrega otra.
+
+    TagEditor.saveSync(song, const TagEdit(title: 'Hola', artist: 'Ana', album: 'Uno', removeCover: true), tmp);
+    expect(pictures(), isEmpty);
+  });
+
+  test('cambiar solo la portada conserva la letra y los demás datos del MP3', () {
+    final file = File('${dir.path}/comprada.mp3')
+      ..writeAsBytesSync([...id3Tag(3, richId3Frames(3, fakeJpeg(1))), ...silentMp3()]);
+    final before = songAt(file).copyWith(addedMs: 42);
+    final cover = fakeJpeg(2, 5000);
+
+    final after = TagEditor.saveCoverSync(before, cover, tmp);
+    final meta = readMetadata(file, getImage: true);
+    expect(meta.pictures.single.bytes, cover);
+    expect(meta.lyrics, lyrics); // El paquete de etiquetas la habría borrado.
+    expect(containsText(file.readAsBytesSync(), 'REPLAYGAIN_TRACK_GAIN'), isTrue);
+    expect([after.title, after.artist, after.album], [before.title, before.artist, before.album]);
+    expect(after.addedMs, 42);
+    expect(Directory(tmp).listSync(), isEmpty);
+
+    TagEditor.saveCoverSync(after, null, tmp);
+    expect(readMetadata(file, getImage: true).pictures, isEmpty);
+    expect(readMetadata(file, getImage: false).lyrics, lyrics);
+  });
+
+  test('cambiar solo la portada no borra el ID3 que una versión anterior agregó a un FLAC', () {
+    // Lo que muestra la app de este archivo está en el ID3, no en la etiqueta del FLAC.
+    final id3 = id3Tag(4, [
+      id3Frame(4, 'TIT2', id3Text('Editada')),
+      id3Frame(4, 'TALB', id3Text('Álbum editado')),
+      id3Frame(4, 'APIC', id3Picture(fakeJpeg(1))),
+    ]);
+    final flac = flacFile(fakeJpeg(9));
+    final file = File('${dir.path}/con_id3.flac')..writeAsBytesSync([...id3, ...flac]);
+    final cover = fakeJpeg(2, 5000);
+
+    final after = TagEditor.saveCoverSync(songAt(file), cover, tmp);
+    expect([after.title, after.album], ['Editada', 'Álbum editado']); // Sigue en su álbum.
+    expect(readMetadata(file, getImage: true).pictures.single.bytes, cover);
+    final bytes = file.readAsBytesSync();
+    expect(bytes.sublist(bytes.length - flac.length), flac); // El FLAC, intacto.
+  });
+
+  test('cambiar solo la portada funciona en un MP3 sin etiquetas', () {
+    final file = File('${dir.path}/sin_tags.mp3')..writeAsBytesSync(silentMp3());
+    final cover = fakeJpeg(3);
+    TagEditor.saveCoverSync(songAt(file), cover, tmp);
+    expect(readMetadata(file, getImage: true).pictures.single.bytes, cover);
+  });
+
+  test('si no se puede cambiar solo la portada, el archivo queda intacto', () {
+    final m4a = File('${dir.path}/sin_etiquetas.m4a')..writeAsBytesSync(m4aFile(moovFirst: true, withTags: false));
+    final bytes = m4a.readAsBytesSync();
+    expect(
+      () => TagEditor.saveCoverSync(songAt(m4a), fakeJpeg(1), tmp),
+      throwsA(isA<TagEditException>().having((e) => e.message, 'message', contains('no permite'))),
+    );
+    expect(m4a.readAsBytesSync(), bytes);
+    expect(Directory(tmp).listSync(), isEmpty);
+
+    final wav = File('${dir.path}/pista.wav')..writeAsBytesSync(silentWav());
+    expect(
+      () => TagEditor.saveCoverSync(songAt(wav), fakeJpeg(1), tmp),
+      throwsA(isA<TagEditException>().having((e) => e.message, 'message', contains('WAV'))),
+    );
+  });
+
+  test('un WAV no guarda portada: se avisa antes de tocar el archivo', () {
+    final file = File('${dir.path}/pista.mp3')..writeAsBytesSync(silentWav()); // Nombre engañoso a propósito.
+    expect(TagEditor.supportsCover(file.path), isFalse);
+    expect(TagEditor.supportsCover('/no/existe/pista.wav'), isFalse);
+    expect(TagEditor.supportsCover('/no/existe/pista.mp3'), isTrue);
+
+    final bytes = file.readAsBytesSync();
+    final cover = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, 0, 0xFF, 0xD9]);
+    expect(
+      () => TagEditor.saveSync(songAt(file), TagEdit(title: 'Pista', artist: '', album: '', cover: cover), tmp),
+      throwsA(isA<TagEditException>().having((e) => e.message, 'message', contains('portada'))),
+    );
+    expect(file.readAsBytesSync(), bytes);
   });
 
   test('el formato se detecta por el contenido, no por la extensión', () {

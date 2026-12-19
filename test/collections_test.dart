@@ -51,4 +51,23 @@ void main() {
     expect(artists.first.albums.map((a) => a.title), ['A1', 'A2']);
     expect(artists.first.songs, hasLength(2));
   });
+
+  test('las demás pistas de un álbum son las que groupAlbums junta con ella', () {
+    final songs = [
+      s('X', 'Uno', 'Hits'),
+      s('Y', 'Dos', 'hits'), // Recopilatorio: otro artista y otras mayúsculas.
+      s('Z', 'Queen', 'Greatest Hits', albumArtist: 'Queen'),
+      s('W', 'ABBA', 'Greatest Hits', albumArtist: 'ABBA'),
+      s('V', 'Uno', kUnknownAlbum),
+      s('U', 'Uno', kUnknownAlbum),
+    ];
+    expect(otherSongsOfAlbum(songs[0], songs).map((x) => x.title), ['Y']);
+    expect(otherSongsOfAlbum(songs[2], songs), isEmpty); // Mismo nombre, otro artista del álbum.
+    expect(otherSongsOfAlbum(songs[4], songs), isEmpty); // "Álbum desconocido" junta sencillos sueltos.
+    for (final album in groupAlbums(songs).where((a) => a.title != kUnknownAlbum)) {
+      for (final song in album.songs) {
+        expect({song, ...otherSongsOfAlbum(song, songs)}, album.songs.toSet());
+      }
+    }
+  });
 }

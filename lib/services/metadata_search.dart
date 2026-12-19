@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:isolate';
 import 'dart:typed_data';
 import 'dart:ui' show PlatformDispatcher;
 
@@ -361,7 +360,7 @@ class MetadataSearch {
     if (res.statusCode == 404) return null;
     if (res.statusCode != 200) throw HttpException('La portada respondió ${res.statusCode}');
     final raw = res.bodyBytes;
-    final cover = await Isolate.run(() => prepareCover(raw));
+    final cover = await prepareCoverInBackground(raw);
     await file.writeAsBytes(cover, flush: true);
     _cleanOld(dir);
     return cover;

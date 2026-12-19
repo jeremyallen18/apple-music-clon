@@ -2,9 +2,12 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import '../main.dart';
 import '../services/player_controller.dart';
+import '../utils/app_theme.dart';
 import '../utils/format.dart';
+import '../utils/theme_colors.dart';
+import 'app_sheet.dart';
+import 'lyrics_language_picker.dart';
 
 /// Texto corto de la velocidad: "1x", "1.25x", "0.5x".
 String speedLabel(double speed) {
@@ -13,35 +16,30 @@ String speedLabel(double speed) {
 }
 
 Future<void> showSpeedSheet(BuildContext context) {
-  return showModalBottomSheet<void>(
-    context: context,
-    showDragHandle: true,
-    builder: (sheetContext) => SafeArea(
-      child: ListenableBuilder(
-        listenable: player,
-        builder: (_, __) => Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const _SheetTitle('Velocidad de reproducción'),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                alignment: WrapAlignment.center,
-                children: [
-                  for (final s in PlayerController.speeds)
-                    ChoiceChip(
-                      label: Text(speedLabel(s)),
-                      selected: player.speed == s,
-                      onSelected: (_) => player.setSpeed(s),
-                    ),
-                ],
-              ),
+  return showAppSheet<void>(
+    context,
+    builder: (sheetContext) => ListenableBuilder(
+      listenable: player,
+      builder: (_, __) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const SheetHeader(title: 'Velocidad de reproducción', subtitle: 'Se recuerda entre sesiones'),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+            child: SegmentedPicker<double>(
+              value: player.speed,
+              onChanged: player.setSpeed,
+              options: {for (final s in PlayerController.speeds) s: (null, speedLabel(s))},
             ),
-          ],
-        ),
+          ),
+          if (player.speed != 1)
+            Center(
+              child: TextButton(onPressed: () => player.setSpeed(1), child: const Text('Volver a velocidad normal')),
+            )
+          else
+            const SizedBox(height: 12),
+        ],
       ),
     ),
   );
@@ -53,39 +51,52 @@ Future<void> showSleepTimerSheet(BuildContext context) {
     Navigator.pop(sheetContext);
   }
 
-  return showModalBottomSheet<void>(
-    context: context,
-    showDragHandle: true,
-    builder: (sheetContext) => SafeArea(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const _SheetTitle('Temporizador'),
-          if (player.sleepTimerActive)
-            const Padding(
-              padding: EdgeInsets.fromLTRB(20, 0, 20, 8),
-              child: SleepTimerStatus(style: TextStyle(color: kAccent, fontWeight: FontWeight.w600)),
-            ),
-          for (final minutes in const [15, 30, 45, 60])
-            ListTile(
-              leading: const Icon(Icons.timer_outlined),
-              title: Text('$minutes minutos'),
-              onTap: () => set(sheetContext, () => player.setSleepTimer(Duration(minutes: minutes))),
-            ),
-          ListTile(
-            leading: const Icon(Icons.music_off_outlined),
-            title: const Text('Al terminar la canción'),
-            onTap: () => set(sheetContext, player.setStopAfterCurrent),
+  return showAppSheet<void>(
+    context,
+    builder: (sheetContext) => Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Temporizador', style: AppText.title3),
+              const SizedBox(height: 2),
+              if (player.sleepTimerActive)
+                SleepTimerStatus(
+                  style: AppText.subhead.copyWith(color: sheetContext.accent, fontWeight: FontWeight.w600),
+                )
+              else
+                Text('Pausa la música después de un tiempo',
+                    style: AppText.subhead.copyWith(color: sheetContext.textMuted)),
+            ],
           ),
-          if (player.sleepTimerActive)
-            ListTile(
-              leading: const Icon(Icons.timer_off_outlined, color: kAccent),
-              title: const Text('Desactivar temporizador', style: TextStyle(color: kAccent)),
-              onTap: () => set(sheetContext, player.cancelSleepTimer),
-            ),
+        ),
+        const SheetDivider(),
+        for (final minutes in const [15, 30, 45, 60])
+          SheetAction(
+            icon: Icons.timer_outlined,
+            label: minutes == 60 ? '1 hora' : '$minutes minutos',
+            onTap: () => set(sheetContext, () => player.setSleepTimer(Duration(minutes: minutes))),
+          ),
+        SheetAction(
+          icon: Icons.music_off_outlined,
+          label: 'Al terminar la canción',
+          highlighted: player.stopAfterCurrent,
+          onTap: () => set(sheetContext, player.setStopAfterCurrent),
+        ),
+        if (player.sleepTimerActive) ...[
+          const SheetDivider(),
+          SheetAction(
+            icon: Icons.timer_off_outlined,
+            label: 'Desactivar temporizador',
+            destructive: true,
+            onTap: () => set(sheetContext, player.cancelSleepTimer),
+          ),
         ],
-      ),
+      ],
     ),
   );
 }
@@ -132,16 +143,4 @@ class _SleepTimerStatusState extends State<SleepTimerStatus> {
     }
     return Text(text, style: widget.style);
   }
-}
-
-class _SheetTitle extends StatelessWidget {
-  const _SheetTitle(this.text);
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-        child: Text(text, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-      );
 }

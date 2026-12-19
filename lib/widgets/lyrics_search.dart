@@ -6,6 +6,8 @@ import '../services/lyrics_service.dart';
 import '../services/metadata_search.dart';
 import '../services/online_lyrics.dart';
 import '../utils/format.dart';
+import '../utils/layout.dart';
+import 'song_actions.dart';
 
 /// Busca letras en internet para [song] (empieza sola) y deja elegir una.
 /// La elegida se guarda en la app y se llama a [onImported].
@@ -85,7 +87,7 @@ class _LyricsSearchPanelState extends State<LyricsSearchPanel> {
       widget.onImported();
     } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No se pudo guardar la letra.')));
+      showToast(ScaffoldMessenger.of(context), 'No se pudo guardar la letra.');
     }
   }
 
@@ -139,7 +141,9 @@ class _LyricsSearchPanelState extends State<LyricsSearchPanel> {
         else if (results != null)
           for (final r in results)
             Card(
-              color: Colors.white.withValues(alpha: 0.07),
+              color: Colors.white.withValues(alpha: 0.08),
+              elevation: 0,
+              clipBehavior: Clip.antiAlias,
               margin: const EdgeInsets.only(bottom: 8),
               child: ListTile(
                 onTap: () => _preview(r),
@@ -286,6 +290,7 @@ class LyricsSearchScreen extends StatelessWidget {
   Widget build(BuildContext context) => AlwaysDark(
           child: Scaffold(
         appBar: AppBar(title: const Text('Buscar letra')),
-        body: LyricsSearchPanel(song: song, onImported: () => Navigator.pop(context, true)),
+        // En horizontal deja libres la cámara y la barra del sistema a los costados.
+        body: SafeSides(child: LyricsSearchPanel(song: song, onImported: () => Navigator.pop(context, true))),
       ));
 }

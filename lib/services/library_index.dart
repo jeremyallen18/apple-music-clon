@@ -8,9 +8,17 @@ final libraryIndex = ValueNotifier<Map<String, Song>>(const {});
 
 /// Reemplaza una canción (por ejemplo, tras editar sus datos). La pantalla de
 /// biblioteca escucha el cambio y actualiza sus pestañas y la caché.
-void updateSong(Song song) {
-  if (!libraryIndex.value.containsKey(song.path)) return;
-  libraryIndex.value = {...libraryIndex.value, song.path: song};
+void updateSong(Song song) => updateSongs([song]);
+
+/// Como [updateSong], pero con un solo aviso para todas (por ejemplo, un álbum entero).
+void updateSongs(Iterable<Song> songs) {
+  final index = libraryIndex.value;
+  final known = [
+    for (final s in songs)
+      if (index.containsKey(s.path)) s
+  ];
+  if (known.isEmpty) return;
+  libraryIndex.value = {...index, for (final s in known) s.path: s};
 }
 
 /// [songs] con los datos más recientes de la biblioteca (por si se editaron).

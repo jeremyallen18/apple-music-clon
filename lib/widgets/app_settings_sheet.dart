@@ -4,6 +4,10 @@ import '../screens/animation_settings_screen.dart';
 import '../screens/sound_screen.dart';
 import '../services/animation_settings.dart';
 import '../services/ui_settings.dart';
+import '../utils/theme_colors.dart';
+import 'app_sheet.dart';
+import 'grouped_list.dart';
+import 'list_rows.dart';
 import 'lyrics_language_picker.dart';
 
 /// Ajustes generales: tema, nombre del saludo, letra en el reproductor, animaciones y sonido.
@@ -13,83 +17,96 @@ Future<void> showAppSettings(BuildContext context) {
     action();
   }
 
-  return showModalBottomSheet<void>(
-    context: context,
-    showDragHandle: true,
-    isScrollControlled: true,
-    builder: (sheetContext) => SafeArea(
-      child: ListenableBuilder(
-        listenable: Listenable.merge([uiSettings, animations]),
-        builder: (_, __) => SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+  return showAppSheet<void>(
+    context,
+    backgroundColor: context.groupedBackground,
+    builder: (sheetContext) => ListenableBuilder(
+      listenable: Listenable.merge([uiSettings, animations]),
+      builder: (_, __) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const SheetHeader(title: 'Ajustes'),
+          GroupedSection(
+            header: 'Apariencia',
+            footer: 'El reproductor y la letra siempre usan fondo oscuro con los colores de la portada.',
             children: [
-              const Padding(
-                padding: EdgeInsets.fromLTRB(20, 0, 20, 12),
-                child: Text('Ajustes', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-              ),
-              const Padding(
-                padding: EdgeInsets.fromLTRB(20, 0, 20, 8),
-                child: Text('Tema'),
-              ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
-                child: SegmentedButton<ThemeMode>(
-                  segments: const [
-                    ButtonSegment(
-                        value: ThemeMode.system, icon: Icon(Icons.brightness_auto_rounded), label: Text('Sistema')),
-                    ButtonSegment(value: ThemeMode.light, icon: Icon(Icons.light_mode_rounded), label: Text('Claro')),
-                    ButtonSegment(value: ThemeMode.dark, icon: Icon(Icons.dark_mode_rounded), label: Text('Oscuro')),
-                  ],
-                  selected: {uiSettings.themeMode},
-                  onSelectionChanged: (s) => uiSettings.setThemeMode(s.single),
+                padding: const EdgeInsets.all(12),
+                child: SegmentedPicker<ThemeMode>(
+                  value: uiSettings.themeMode,
+                  onChanged: uiSettings.setThemeMode,
+                  options: const {
+                    ThemeMode.system: (Icons.brightness_auto_rounded, 'Sistema'),
+                    ThemeMode.light: (Icons.light_mode_rounded, 'Claro'),
+                    ThemeMode.dark: (Icons.dark_mode_rounded, 'Oscuro'),
+                  },
                 ),
               ),
-              const Padding(
-                padding: EdgeInsets.fromLTRB(20, 4, 20, 8),
-                child: Text(
-                  'El reproductor y la letra siempre usan fondo oscuro con los colores de la portada.',
-                  style: TextStyle(fontSize: 12),
-                ),
-              ),
-              const Divider(),
-              ListTile(
-                leading: const Icon(Icons.waving_hand_outlined),
-                title: const Text('Tu nombre'),
-                subtitle: Text(uiSettings.name.isEmpty ? 'Para saludarte en Inicio' : uiSettings.name),
+            ],
+          ),
+          GroupedSection(
+            header: 'Inicio',
+            children: [
+              SettingsRow(
+                icon: const RowIcon(Icons.waving_hand_rounded, color: Color(0xffff9f0a)),
+                title: 'Tu nombre',
+                value: uiSettings.name.isEmpty ? 'Sin nombre' : uiSettings.name,
+                showChevron: true,
                 onTap: () => go(sheetContext, () => askUserName(context)),
               ),
-              SwitchListTile(
-                secondary: const Icon(Icons.subtitles_outlined),
-                title: const Text('Letra en el reproductor'),
-                subtitle: const Text('Muestra la línea que suena entre la portada y el título'),
+            ],
+          ),
+          GroupedSection(
+            header: 'Letra',
+            children: [
+              SettingsSwitchRow(
+                icon: const RowIcon(Icons.subtitles_rounded, color: Color(0xffff375f)),
+                title: 'Letra en el reproductor',
+                subtitle: 'La línea que suena, entre la portada y el título',
                 value: uiSettings.playerLyrics,
                 onChanged: uiSettings.setPlayerLyrics,
               ),
               const Padding(
-                padding: EdgeInsets.fromLTRB(20, 4, 20, 8),
-                child: Text('Idioma de la letra'),
-              ),
-              const Padding(
-                padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
-                child: LyricsLanguagePicker(),
-              ),
-              ListTile(
-                leading: const Icon(Icons.animation_rounded),
-                title: const Text('Animaciones'),
-                subtitle: Text(animations.enabled ? 'Elige cuáles quieres ver' : 'Desactivadas'),
-                onTap: () => go(sheetContext, () => Navigator.of(context).push(AnimationSettingsScreen.route())),
-              ),
-              ListTile(
-                leading: const Icon(Icons.equalizer_rounded),
-                title: const Text('Sonido'),
-                subtitle: const Text('Ecualizador y transición entre canciones'),
-                onTap: () => go(sheetContext, () => Navigator.of(context).push(SoundScreen.route())),
+                padding: EdgeInsets.fromLTRB(16, 12, 16, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        RowIcon(Icons.translate_rounded, color: Color(0xff0a84ff)),
+                        SizedBox(width: 14),
+                        Text('Idioma de la letra', style: TextStyle(fontSize: 16)),
+                      ],
+                    ),
+                    SizedBox(height: 10),
+                    LyricsLanguagePicker(),
+                  ],
+                ),
               ),
             ],
           ),
-        ),
+          GroupedSection(
+            header: 'Reproducción',
+            children: [
+              SettingsRow(
+                icon: const RowIcon(Icons.equalizer_rounded, color: Color(0xffff2d55)),
+                title: 'Sonido',
+                subtitle: 'Ecualizador y transición entre canciones',
+                showChevron: true,
+                onTap: () => go(sheetContext, () => Navigator.of(context).push(SoundScreen.route())),
+              ),
+              SettingsRow(
+                icon: const RowIcon(Icons.animation_rounded, color: Color(0xffbf5af2)),
+                title: 'Animaciones',
+                value: animations.enabled ? 'Activadas' : 'Desactivadas',
+                showChevron: true,
+                onTap: () => go(sheetContext, () => Navigator.of(context).push(AnimationSettingsScreen.route())),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+        ],
       ),
     ),
   );

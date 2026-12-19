@@ -37,6 +37,9 @@ class LibraryService {
   /// versiones anteriores usan el permiso de almacenamiento.
   static Future<bool> requestPermission() async {
     if (!Platform.isAndroid) return true;
+    // Android 13+: sin este permiso no aparece la notificación de reproducción.
+    // No bloquea la biblioteca si el usuario lo rechaza.
+    await Permission.notification.request();
     if (await Permission.audio.request().isGranted) return true;
     return Permission.storage.request().isGranted;
   }
@@ -177,6 +180,7 @@ class LibraryService {
       track = meta.trackNumber;
       disc = meta.discNumber;
       year = meta.year?.year;
+      if (year != null && year < 1) year = null; // Sin año en la etiqueta, el lector de MP3 da el año 0.
       genres = _cleanGenres(meta.genres);
     } catch (_) {
       // Formato sin etiquetas legibles: se usa el nombre del archivo.
@@ -216,6 +220,9 @@ class LibraryService {
   static final _artworkCache = <String, Future<Uint8List?>>{};
   static final _artworkSizes = <String, int>{};
   static int _artworkBytes = 0;
+
+  /// Las portadas de la caché que ya terminaron de leerse (null: no tiene).
+  static final _artworkReady = <String, Uint8List?>{};
   static const _artworkCacheMaxEntries = 150;
   static const _artworkCacheMaxBytes = 24 * 1024 * 1024;
 
@@ -242,12 +249,22 @@ class LibraryService {
   static void clearArtworkCache() {
     _artworkCache.clear();
     _artworkSizes.clear();
+    _artworkReady.clear();
     _artworkBytes = 0;
   }
 
   static void _forgetArtwork(String path) {
     _artworkCache.remove(path);
+    _artworkReady.remove(path);
     _artworkBytes -= _artworkSizes.remove(path) ?? 0;
+  }
+
+  /// La portada de [path] si ya está leída en la caché, sin esperar. Así la
+  /// imagen se dibuja desde el primer cuadro al abrir una pantalla, en vez de
+  /// mostrar el ícono de relleno un instante. `found` es false si no está lista.
+  static ({bool found, Uint8List? bytes}) cachedArtwork(String path) {
+    if (!_artworkReady.containsKey(path)) return (found: false, bytes: null);
+    return (found: true, bytes: _artworkReady[path]);
   }
 
   /// Quita las portadas usadas hace más tiempo hasta volver al límite.
@@ -270,7 +287,9 @@ class LibraryService {
     _trimArtworkCache();
     future.then((bytes) {
       // Solo se cuenta si sigue en la caché (no se olvidó mientras se leía).
-      if (bytes != null && identical(_artworkCache[path], future)) {
+      if (!identical(_artworkCache[path], future)) return;
+      _artworkReady[path] = bytes;
+      if (bytes != null) {
         _artworkSizes[path] = bytes.length;
         _artworkBytes += bytes.length;
         _trimArtworkCache();

@@ -19,10 +19,10 @@ Reproductor de música para Android hecho en Flutter. Lee los archivos de audio 
 ## Funciones principales
 
 ### Inicio
-- Saludo según la hora y la fecha, con el nombre que se configure en Ajustes.
+- Saludo según la hora y la fecha. Al tocarlo se cambia el nombre; el círculo con la inicial abre Ajustes.
 - Accesos rápidos a "Aleatorio" y "Favoritas".
 - Secciones "Escuchadas recientemente" y "Tus álbumes principales". Sin historial, muestra las novedades de la biblioteca.
-- Barra inferior con dos pestañas: Inicio y Biblioteca. El mini reproductor queda encima.
+- Barra inferior translúcida con dos pestañas: Inicio y Biblioteca. El mini reproductor queda encima.
 
 ### Biblioteca
 - Busca canciones en `Music` y `Download`, y en las carpetas que se agreguen.
@@ -30,28 +30,32 @@ Reproductor de música para Android hecho en Flutter. Lee los archivos de audio 
 - Lee título, artista, álbum, duración y portada de las etiquetas del archivo.
 - Pestañas de canciones, artistas, álbumes, géneros, carpetas y listas, con detalle para cada una.
 - Orden por título, artista, álbum, fecha de alta, duración o más escuchadas. Se recuerda.
+- Buscador por canción, artista o álbum. El menú ⋯ de arriba tiene carpetas, buscar música nueva y sonido.
+- Menú ⋯ en cada canción: favoritos, cola, agregar a lista, ir al álbum o al artista y editar datos.
 - La biblioteca se guarda: abre al instante y solo vuelve a leer archivos nuevos o modificados.
 
 ### Listas
 - Listas automáticas "Agregadas recientemente" y "Más escuchadas". Una reproducción cuenta a los 30 s o a la mitad de la canción.
-- Listas propias: crear, renombrar, eliminar, agregar, reordenar y quitar canciones.
+- Listas propias: crear, renombrar, eliminar, agregar, reordenar y quitar canciones. Deslizar una canción a la izquierda la quita, con opción de deshacer.
 - Favoritos (❤️), fija al inicio de "Listas".
 
 ### Reproductor
 - Mini reproductor: deslizar a los lados cambia de canción; hacia arriba abre el reproductor.
-- Reproductor completo: deslizar la portada cambia de canción y arrastrar hacia abajo lo cierra.
+- Reproductor completo: deslizar la portada cambia de canción; arrastrar hacia abajo o tocar la barrita de arriba lo cierra.
+- Tocar el artista o el álbum bajo el título abre su pantalla.
 - Fondo animado con los colores de la portada. Va más lento en pausa.
-- "Más opciones" (⋯): velocidad, temporizador, agregar a lista, editar y sonido.
+- "Más opciones" (⋯): velocidad, temporizador, agregar a lista, editar, sonido y ajustes del reproductor (letra en pantalla, idioma de la letra y animaciones).
 - Velocidad de 0.5x a 2x, guardada entre sesiones.
 - Temporizador para dormir: 15, 30, 45 o 60 minutos, o al terminar la canción.
 - Aleatorio y repetir todas o una.
-- Cola editable ("A continuación"): reordenar, quitar, "Reproducir a continuación" y "Agregar a la cola".
+- Cola editable ("A continuación"): reordenar, quitar, "Reproducir a continuación" y "Agregar a la cola". Tiene aleatorio, repetir y controles de reproducción.
 - Reanuda la última sesión (cola, canción y minuto) al abrir la app.
 
 ### Letras
 - Usa el archivo `.lrc` junto a la canción o la letra guardada en el archivo.
 - Si no hay, se busca en internet (LRCLIB). La elegida se guarda solo en la app.
 - Las letras sincronizadas se iluminan de izquierda a derecha, como en un karaoke.
+- La pantalla de letra tiene barra de avance y controles de reproducción.
 - Traducción gratuita al español: se elige ver el original, el español o ambos.
 - Se puede mostrar la letra dentro del reproductor, entre la portada y el título.
 
@@ -71,7 +75,7 @@ Reproductor de música para Android hecho en Flutter. Lee los archivos de audio 
 - Pausa al desconectar audífonos y durante llamadas.
 - Android Auto: canciones, artistas, álbumes y listas, más búsqueda por voz ("Ok Google, pon … en Reproductor").
 - Tema claro, oscuro o del sistema. El reproductor y la letra siempre son oscuros.
-- Animaciones: se desactivan todas o por grupo desde Ajustes ⚙ → Animaciones.
+- Animaciones: se desactivan todas o por grupo desde Ajustes → Animaciones, o desde el reproductor en Más opciones → Ajustes.
 
 ## Tecnologías
 
@@ -113,11 +117,12 @@ los ajustes de desarrollador (tocar 10 veces la versión) y luego "Fuentes desco
 ## Estructura
 ```
 lib/
-├── main.dart          Arranque y tema
+├── main.dart          Arranque
 ├── models/            Canción, listas, letras y agrupado (artista, álbum, género, carpeta)
 ├── services/          Biblioteca, reproductor, letras, traducción, etiquetas, ajustes y Android Auto
 ├── screens/           Inicio, biblioteca, reproductor, letra, álbum, artista, cola, sonido y edición
-└── widgets/           Portada, mini reproductor, texto karaoke, filas, tarjetas y menús
+├── utils/             Tema (app_theme.dart), colores y formatos
+└── widgets/           Portada, mini reproductor, texto karaoke, filas, tarjetas, hojas y controles
 test/                  Pruebas de modelos, servicios y pantallas
 ```
 

@@ -5,8 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../utils/theme_colors.dart';
-import '../main.dart';
 import '../models/collections.dart';
 import '../models/playlist.dart';
 import '../models/song.dart';
@@ -15,11 +13,20 @@ import '../services/library_service.dart';
 import '../services/play_stats.dart';
 import '../services/player_controller.dart';
 import '../services/playlist_store.dart';
+import '../utils/app_theme.dart';
+import '../utils/format.dart';
+import '../utils/layout.dart';
+import '../utils/theme_colors.dart';
 import '../widgets/album_card.dart';
+import '../widgets/app_sheet.dart';
 import '../widgets/artwork.dart';
+import '../widgets/empty_state.dart';
+import '../widgets/list_rows.dart';
+import '../widgets/media_card.dart';
 import '../widgets/play_buttons.dart';
 import '../widgets/playlist_cover.dart';
 import '../widgets/playlist_dialogs.dart';
+import '../widgets/pressable.dart';
 import '../widgets/song_tile.dart';
 import 'artist_screen.dart';
 import 'playlist_screen.dart';
@@ -27,6 +34,11 @@ import 'song_list_screen.dart';
 import 'sound_screen.dart';
 
 enum _Status { loading, noPermission, ready }
+
+/// Espacio al final de cada lista: lo que ocupan el mini reproductor y la
+/// barra de navegación, que van encima del contenido.
+EdgeInsets _listPadding(BuildContext context, {double top = 4}) =>
+    EdgeInsets.only(top: top, bottom: MediaQuery.paddingOf(context).bottom + 16);
 
 /// Biblioteca con pestañas de canciones, artistas, álbumes, géneros, carpetas y listas.
 class LibraryScreen extends StatefulWidget {
@@ -42,6 +54,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   List<String> _folders = const [];
   String _query = '';
   bool _searching = false;
+  final _search = TextEditingController();
 
   // Resultado de aplicar la búsqueda; se recalcula solo al cambiar canciones o texto.
   List<Song> _visibleSongs = const [];
@@ -66,6 +79,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   @override
   void dispose() {
     _queryTimer?.cancel();
+    _search.dispose();
     libraryIndex.removeListener(_onIndexChanged);
     super.dispose();
   }
@@ -161,6 +175,15 @@ class _LibraryScreenState extends State<LibraryScreen> {
     _folderGroups = groupFolders(_visibleSongs);
   }
 
+  void _startSearch() => setState(() => _searching = true);
+
+  void _stopSearch() {
+    FocusScope.of(context).unfocus();
+    _search.clear();
+    setState(() => _searching = false);
+    _setQuery('');
+  }
+
   Future<void> _addFolder() async {
     // getDirectoryPath da una ruta de archivo, que es lo que necesita el escaneo.
     // ignore: deprecated_member_use
@@ -178,41 +201,46 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   void _showFolders() {
-    showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      builder: (sheetContext) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Padding(
-              padding: EdgeInsets.fromLTRB(20, 0, 20, 8),
-              child: Text('Carpetas escaneadas', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-            ),
-            for (final f in _folders)
-              ListTile(
-                leading: const Icon(Icons.folder_rounded),
-                title: Text(f, maxLines: 2, overflow: TextOverflow.ellipsis),
-                trailing: IconButton(
-                  tooltip: 'Quitar carpeta',
-                  icon: const Icon(Icons.close_rounded),
-                  onPressed: () {
-                    Navigator.pop(sheetContext);
-                    _removeFolder(f);
-                  },
-                ),
+    showAppSheet<void>(
+      context,
+      builder: (sheetContext) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const SheetHeader(
+            title: 'Carpetas de música',
+            subtitle: 'La biblioteca muestra las canciones de estas carpetas',
+          ),
+          for (final f in _folders)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 4, 8, 4),
+              child: Row(
+                children: [
+                  Icon(Icons.folder_rounded, color: sheetContext.textMuted),
+                  const SizedBox(width: 18),
+                  Expanded(child: Text(f, maxLines: 2, overflow: TextOverflow.ellipsis, style: AppText.callout)),
+                  IconButton(
+                    tooltip: 'Quitar carpeta',
+                    icon: Icon(Icons.remove_circle_outline_rounded, color: Theme.of(sheetContext).colorScheme.error),
+                    onPressed: () {
+                      Navigator.pop(sheetContext);
+                      _removeFolder(f);
+                    },
+                  ),
+                ],
               ),
-            ListTile(
-              leading: const Icon(Icons.create_new_folder_rounded, color: kAccent),
-              title: const Text('Agregar carpeta', style: TextStyle(color: kAccent)),
-              onTap: () {
-                Navigator.pop(sheetContext);
-                _addFolder();
-              },
             ),
-          ],
-        ),
+          const SheetDivider(),
+          SheetAction(
+            icon: Icons.create_new_folder_outlined,
+            label: 'Agregar carpeta',
+            highlighted: true,
+            onTap: () {
+              Navigator.pop(sheetContext);
+              _addFolder();
+            },
+          ),
+        ],
       ),
     );
   }
@@ -220,111 +248,214 @@ class _LibraryScreenState extends State<LibraryScreen> {
   @override
   Widget build(BuildContext context) {
     final showTabs = _status == _Status.ready && _songs.isNotEmpty;
+    final top = MediaQuery.paddingOf(context).top;
+    // En horizontal falta alto: el título y las pestañas van en la misma fila.
+    final tabsInTitle = showTabs && !_searching && context.isLandscape;
     return DefaultTabController(
       length: 6,
       child: Scaffold(
-        appBar: AppBar(
-          title: _searching
-              ? TextField(
-                  autofocus: true,
-                  decoration: const InputDecoration(
-                    hintText: 'Buscar canción, artista o álbum',
-                    border: InputBorder.none,
-                  ),
-                  onChanged: _onQueryTyped,
-                )
-              : const Text('Mi música', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 28)),
-          actions: [
-            IconButton(
-              tooltip: _searching ? 'Cerrar búsqueda' : 'Buscar',
-              icon: Icon(_searching ? Icons.close_rounded : Icons.search_rounded),
-              onPressed: () {
-                setState(() => _searching = !_searching);
-                _setQuery('');
-              },
-            ),
-            IconButton(
-              tooltip: 'Sonido',
-              icon: const Icon(Icons.tune_rounded),
-              onPressed: () => Navigator.of(context).push(SoundScreen.route()),
-            ),
-            IconButton(
-              tooltip: 'Carpetas',
-              icon: const Icon(Icons.folder_open_rounded),
-              onPressed: _status == _Status.ready ? _showFolders : null,
-            ),
-          ],
-          bottom: showTabs
-              ? const TabBar(
-                  isScrollable: true,
-                  tabAlignment: TabAlignment.start,
-                  tabs: [
-                    Tab(text: 'Canciones'),
-                    Tab(text: 'Artistas'),
-                    Tab(text: 'Álbumes'),
-                    Tab(text: 'Géneros'),
-                    Tab(text: 'Carpetas'),
-                    Tab(text: 'Listas'),
-                  ],
-                )
-              : null,
-        ),
-        body: switch (_status) {
-          _Status.loading => const Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  CircularProgressIndicator(),
-                  SizedBox(height: 16),
-                  Text('Buscando música…'),
-                ],
+        // El contenido deja libres los costados que tapan la cámara y la barra del sistema.
+        body: SafeSides(
+          child: Column(
+            children: [
+              SizedBox(height: top),
+              _searching ? _searchBar(context) : _titleBar(context, withTabs: tabsInTitle),
+              if (showTabs && !tabsInTitle) const _LibraryTabs(padding: EdgeInsets.symmetric(horizontal: 6)),
+              // Barra fina mientras se buscan cambios en segundo plano.
+              SizedBox(
+                height: 2,
+                child: _scanning && _status == _Status.ready ? const LinearProgressIndicator(minHeight: 2) : null,
               ),
-            ),
-          _Status.noPermission => _Message(
-              icon: Icons.lock_outline_rounded,
-              text: 'La app necesita permiso para leer tus archivos de audio.',
-              actions: [
-                FilledButton(onPressed: _load, child: const Text('Conceder permiso')),
-                const TextButton(onPressed: openAppSettings, child: Text('Abrir ajustes')),
-              ],
-            ),
-          _Status.ready when _songs.isEmpty => _Message(
-              icon: Icons.library_music_outlined,
-              text: 'No se encontraron canciones en:\n${_folders.join('\n')}',
-              actions: [
-                FilledButton.icon(
-                  onPressed: _addFolder,
-                  icon: const Icon(Icons.create_new_folder_rounded),
-                  label: const Text('Agregar carpeta'),
-                ),
-                TextButton(onPressed: _refresh, child: const Text('Volver a buscar')),
-              ],
-            ),
-          _Status.ready => Column(
-              children: [
-                // Barra fina mientras se buscan cambios en segundo plano.
-                if (_scanning) const LinearProgressIndicator(minHeight: 2),
-                Expanded(
-                  child: TabBarView(
-                    children: [
-                      _SongsTab(songs: _visibleSongs, onRefresh: _refresh),
-                      _ArtistsTab(artists: _artists, onRefresh: _refresh),
-                      _AlbumsTab(albums: _albums, onRefresh: _refresh),
-                      _GenresTab(genres: _genres, onRefresh: _refresh),
-                      _FoldersTab(folders: _folderGroups, onRefresh: _refresh),
-                      _PlaylistsTab(query: _query),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-        },
+              Expanded(child: _body(context)),
+            ],
+          ),
+        ),
       ),
     );
   }
+
+  Widget _titleBar(BuildContext context, {bool withTabs = false}) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 6, 12, 2),
+      child: Row(
+        children: [
+          if (withTabs) ...[
+            Semantics(header: true, child: const Text('Biblioteca', style: AppText.title1)),
+            const SizedBox(width: 12),
+            const Expanded(child: _LibraryTabs(padding: EdgeInsets.zero)),
+            const SizedBox(width: 8),
+          ] else
+            Expanded(
+              child: Semantics(header: true, child: const Text('Biblioteca', style: AppText.largeTitle)),
+            ),
+          CircleIconButton(
+            icon: Icons.search_rounded,
+            tooltip: 'Buscar',
+            onPressed: _status == _Status.ready && _songs.isNotEmpty ? _startSearch : null,
+          ),
+          const SizedBox(width: 4),
+          PopupMenuButton<String>(
+            tooltip: 'Opciones de la biblioteca',
+            icon: const Icon(Icons.more_horiz_rounded),
+            iconSize: 20,
+            style: IconButton.styleFrom(
+              backgroundColor: context.fill,
+              foregroundColor: context.accent,
+              fixedSize: const Size.square(36),
+              minimumSize: const Size.square(36),
+              padding: EdgeInsets.zero,
+            ),
+            onSelected: (action) => switch (action) {
+              'folders' => _showFolders(),
+              'scan' => _refresh(),
+              _ => Navigator.of(context).push(SoundScreen.route()),
+            },
+            itemBuilder: (_) => [
+              if (_status == _Status.ready) _menuItem('folders', Icons.folder_open_rounded, 'Carpetas de música'),
+              if (_status == _Status.ready) _menuItem('scan', Icons.refresh_rounded, 'Buscar música nueva'),
+              _menuItem('sound', Icons.equalizer_rounded, 'Sonido'),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  static PopupMenuItem<String> _menuItem(String value, IconData icon, String label) => PopupMenuItem(
+        value: value,
+        child: Row(children: [Icon(icon, size: 22), const SizedBox(width: 14), Text(label)]),
+      );
+
+  Widget _searchBar(BuildContext context) {
+    const border = OutlineInputBorder(
+      borderRadius: BorderRadius.all(Radius.circular(12)),
+      borderSide: BorderSide.none,
+    );
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 4, 6),
+      child: Row(
+        children: [
+          Expanded(
+            child: ListenableBuilder(
+              listenable: _search,
+              builder: (context, _) => TextField(
+                controller: _search,
+                autofocus: true,
+                textInputAction: TextInputAction.search,
+                onChanged: _onQueryTyped,
+                onSubmitted: _setQuery,
+                decoration: InputDecoration(
+                  hintText: 'Canción, artista o álbum',
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(vertical: 11),
+                  border: border,
+                  enabledBorder: border,
+                  focusedBorder: border,
+                  prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                  suffixIcon: _search.text.isEmpty
+                      ? null
+                      : IconButton(
+                          tooltip: 'Borrar',
+                          icon: const Icon(Icons.cancel_rounded, size: 18),
+                          onPressed: () {
+                            _search.clear();
+                            _setQuery('');
+                          },
+                        ),
+                ),
+              ),
+            ),
+          ),
+          TextButton(onPressed: _stopSearch, child: const Text('Cancelar')),
+        ],
+      ),
+    );
+  }
+
+  Widget _body(BuildContext context) {
+    final bottom = MediaQuery.paddingOf(context).bottom;
+    Widget padded(Widget child) => Padding(padding: EdgeInsets.only(bottom: bottom), child: child);
+    return switch (_status) {
+      _Status.loading => padded(Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const CircularProgressIndicator(strokeWidth: 3),
+              const SizedBox(height: 16),
+              Text('Buscando música…', style: AppText.callout.copyWith(color: context.textMuted)),
+            ],
+          ),
+        )),
+      _Status.noPermission => padded(EmptyState(
+          icon: Icons.lock_outline_rounded,
+          title: 'Permiso necesario',
+          message: 'La app necesita permiso para leer tus archivos de audio.',
+          actions: [
+            FilledButton(onPressed: _load, child: const Text('Conceder permiso')),
+            const TextButton(onPressed: openAppSettings, child: Text('Abrir ajustes')),
+          ],
+        )),
+      _Status.ready when _songs.isEmpty => padded(EmptyState(
+          icon: Icons.library_music_outlined,
+          title: 'No se encontraron canciones',
+          message: _folders.isEmpty ? 'Agrega una carpeta con música.' : 'Se buscó en:\n${_folders.join('\n')}',
+          actions: [
+            FilledButton.icon(
+              onPressed: _addFolder,
+              icon: const Icon(Icons.create_new_folder_rounded),
+              label: const Text('Agregar carpeta'),
+            ),
+            TextButton(onPressed: _refresh, child: const Text('Volver a buscar')),
+          ],
+        )),
+      _Status.ready => TabBarView(
+          children: [
+            _SongsTab(songs: _visibleSongs, onRefresh: _refresh),
+            _ArtistsTab(artists: _artists, onRefresh: _refresh),
+            _AlbumsTab(albums: _albums, onRefresh: _refresh),
+            _GenresTab(genres: _genres, onRefresh: _refresh),
+            _FoldersTab(folders: _folderGroups, onRefresh: _refresh),
+            _PlaylistsTab(query: _query),
+          ],
+        ),
+    };
+  }
 }
 
-const _noResults = _Message(icon: Icons.search_off_rounded, text: 'Sin resultados', actions: []);
+/// Pestañas de la biblioteca: bajo el título o, en horizontal, a su lado.
+class _LibraryTabs extends StatelessWidget {
+  const _LibraryTabs({required this.padding});
+
+  final EdgeInsetsGeometry padding;
+
+  @override
+  Widget build(BuildContext context) => TabBar(
+        isScrollable: true,
+        padding: padding,
+        tabs: const [
+          Tab(text: 'Canciones'),
+          Tab(text: 'Artistas'),
+          Tab(text: 'Álbumes'),
+          Tab(text: 'Géneros'),
+          Tab(text: 'Carpetas'),
+          Tab(text: 'Listas'),
+        ],
+      );
+}
+
+class _NoResults extends StatelessWidget {
+  const _NoResults();
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom),
+        child: const EmptyState(
+          icon: Icons.search_off_rounded,
+          title: 'Sin resultados',
+          message: 'Prueba con otro título, artista o álbum.',
+        ),
+      );
+}
 
 class _SongsTab extends StatefulWidget {
   const _SongsTab({required this.songs, required this.onRefresh});
@@ -382,46 +513,44 @@ class _SongsTabState extends State<_SongsTab> {
 
   @override
   Widget build(BuildContext context) {
-    if (widget.songs.isEmpty) return _noResults;
+    if (widget.songs.isEmpty) return const _NoResults();
     final songs = _songs;
     return RefreshIndicator(
       onRefresh: widget.onRefresh,
-      child: Builder(
-        builder: (context) => ListView.builder(
-          physics: const AlwaysScrollableScrollPhysics(),
-          itemCount: songs.length + 1,
-          itemBuilder: (context, i) {
-            if (i == 0) {
-              return Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 4, 12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text('${songs.length} canciones', style: TextStyle(color: context.textMuted)),
-                        ),
-                        _SortMenu(sort: _sort, reversed: _reversed, onChanged: _setSort),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    Padding(
-                      padding: const EdgeInsets.only(right: 12),
-                      child: PlayButtons(songs: songs),
-                    ),
-                  ],
-                ),
-              );
-            }
-            final song = songs[i - 1];
-            return SongTile(
-              queue: songs,
-              index: i - 1,
-              subtitle: _sort == SongSort.plays ? _playsSubtitle(song) : null,
+      child: ListView.builder(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: _listPadding(context),
+        itemCount: songs.length + 1,
+        itemBuilder: (context, i) {
+          if (i == 0) {
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(countLabel(songs.length),
+                            style: AppText.footnote.copyWith(color: context.textMuted, fontWeight: FontWeight.w600)),
+                      ),
+                      _SortMenu(sort: _sort, reversed: _reversed, onChanged: _setSort),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  PlayButtons(songs: songs),
+                ],
+              ),
             );
-          },
-        ),
+          }
+          final song = songs[i - 1];
+          return SongTile(
+            queue: songs,
+            index: i - 1,
+            subtitle: _sort == SongSort.plays ? _playsSubtitle(song) : null,
+            separator: i < songs.length,
+          );
+        },
       ),
     );
   }
@@ -429,7 +558,7 @@ class _SongsTabState extends State<_SongsTab> {
 
 String _playsSubtitle(Song song) {
   final n = playStats.count(song.path);
-  return '${song.artist} · $n ${n == 1 ? 'reproducción' : 'reproducciones'}';
+  return '${song.artist} · ${countLabel(n, 'reproducción', 'reproducciones')}';
 }
 
 /// Botón con el orden actual; abre un menú con los criterios y "Orden inverso".
@@ -442,6 +571,7 @@ class _SortMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final accent = context.accent;
     return PopupMenuButton<Object>(
       tooltip: 'Ordenar',
       onSelected: (v) => v is SongSort ? onChanged(v, false) : onChanged(sort, !reversed),
@@ -452,13 +582,13 @@ class _SortMenu extends StatelessWidget {
         CheckedPopupMenuItem<Object>(value: 'reverse', checked: reversed, child: const Text('Orden inverso')),
       ],
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(reversed ? Icons.arrow_upward_rounded : Icons.sort_rounded, size: 18, color: kAccent),
-            const SizedBox(width: 6),
-            Text(sort.label, style: const TextStyle(color: kAccent, fontWeight: FontWeight.w600)),
+            Icon(reversed ? Icons.arrow_upward_rounded : Icons.swap_vert_rounded, size: 18, color: accent),
+            const SizedBox(width: 4),
+            Text(sort.label, style: AppText.subhead.copyWith(color: accent, fontWeight: FontWeight.w600)),
           ],
         ),
       ),
@@ -474,28 +604,22 @@ class _ArtistsTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (artists.isEmpty) return _noResults;
+    if (artists.isEmpty) return const _NoResults();
     return RefreshIndicator(
       onRefresh: onRefresh,
       child: ListView.builder(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.symmetric(vertical: 8),
+        padding: _listPadding(context),
         itemCount: artists.length,
         itemBuilder: (context, i) {
           final artist = artists[i];
-          final albums = artist.albums.length;
-          final songs = artist.songs.length;
-          return ListTile(
-            leading: ClipOval(child: Artwork(path: artist.coverPath, size: 52, radius: 0)),
-            title: Text(artist.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-            subtitle: Text(
-              '$albums ${albums == 1 ? 'álbum' : 'álbumes'} · $songs ${songs == 1 ? 'canción' : 'canciones'}',
-              style: TextStyle(color: context.textMuted),
-            ),
-            trailing: Icon(Icons.chevron_right_rounded, color: context.textFaint),
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(builder: (_) => ArtistScreen(artist: artist)),
-            ),
+          return NavRow(
+            leading: Artwork(path: artist.coverPath, size: 52, radius: 26),
+            leadingSize: 52,
+            title: artist.name,
+            subtitle: '${countLabel(artist.albums.length, 'álbum', 'álbumes')} · ${countLabel(artist.songs.length)}',
+            separator: i < artists.length - 1,
+            onTap: () => Navigator.of(context).push(ArtistScreen.route(artist)),
           );
         },
       ),
@@ -511,54 +635,28 @@ class _AlbumsTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (albums.isEmpty) return _noResults;
+    if (albums.isEmpty) return const _NoResults();
     return RefreshIndicator(
       onRefresh: onRefresh,
       child: LayoutBuilder(builder: (context, constraints) {
         // Columnas de unos 170 px; mínimo dos.
-        const spacing = 16.0;
+        const spacing = 16.0, side = 20.0;
         final columns = (constraints.maxWidth / 170).floor().clamp(2, 6);
-        final cardWidth = (constraints.maxWidth - spacing * (columns + 1)) / columns;
+        final cardWidth = (constraints.maxWidth - side * 2 - spacing * (columns - 1)) / columns;
+        final bottom = MediaQuery.paddingOf(context).bottom;
         return GridView.builder(
           physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.all(spacing),
+          padding: EdgeInsets.fromLTRB(side, 12, side, bottom + 16),
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: columns,
             crossAxisSpacing: spacing,
-            mainAxisSpacing: spacing,
-            mainAxisExtent: cardWidth + 48, // Portada + dos líneas de texto.
+            mainAxisSpacing: 18,
+            mainAxisExtent: MediaCard.heightFor(context, cardWidth),
           ),
           itemCount: albums.length,
           itemBuilder: (context, i) => AlbumCard(album: albums[i], size: cardWidth),
         );
       }),
-    );
-  }
-}
-
-class _Message extends StatelessWidget {
-  const _Message({required this.icon, required this.text, required this.actions});
-
-  final IconData icon;
-  final String text;
-  final List<Widget> actions;
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 64, color: context.textFaint),
-            const SizedBox(height: 16),
-            Text(text, textAlign: TextAlign.center),
-            const SizedBox(height: 20),
-            ...actions,
-          ],
-        ),
-      ),
     );
   }
 }
@@ -573,9 +671,7 @@ class _PlaylistsTab extends StatelessWidget {
     if (name == null || !context.mounted) return;
     final playlist = playlists.create(name);
     // Abre la lista nueva para empezar a agregar canciones.
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => PlaylistScreen(playlistId: playlist.id)),
-    );
+    await Navigator.of(context).push(PlaylistScreen.route(playlist.id));
   }
 
   @override
@@ -591,38 +687,36 @@ class _PlaylistsTab extends StatelessWidget {
         final entries = <Object>[...items.take(favCount), ...smart, ...items.skip(favCount)];
         final library = libraryIndex.value;
         return ListView.builder(
-          padding: const EdgeInsets.symmetric(vertical: 8),
+          padding: _listPadding(context),
           itemCount: entries.length + 1,
           itemBuilder: (context, i) {
             if (i == 0) {
-              return ListTile(
-                leading: Container(
-                  width: 52,
-                  height: 52,
-                  decoration: BoxDecoration(
-                    color: kAccent.withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: const Icon(Icons.add_rounded, color: kAccent, size: 30),
-                ),
-                title: const Text('Nueva lista', style: TextStyle(color: kAccent, fontWeight: FontWeight.w600)),
+              return NavRow(
+                leading: const IconTile(Icons.add_rounded, size: 52),
+                leadingSize: 52,
+                title: 'Nueva lista',
+                titleStyle: AppText.headline.copyWith(color: context.accent),
+                showChevron: false,
                 onTap: () => _create(context),
               );
             }
+            final last = i == entries.length;
             final entry = entries[i - 1];
-            if (entry is _SmartList) return _SmartListTile(entry);
+            if (entry is _SmartList) return _SmartListTile(entry, separator: !last);
             final playlist = entry as Playlist;
             final count = PlaylistStore.songsOf(playlist, library).length;
-            return ListTile(
-              leading: PlaylistCover(playlist: playlist),
-              title: Text(playlist.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-              subtitle:
-                  Text('$count ${count == 1 ? 'canción' : 'canciones'}', style: TextStyle(color: context.textMuted)),
+            return NavRow(
+              leading: PlaylistCover(playlist: playlist, size: 52, radius: 8),
+              leadingSize: 52,
+              title: playlist.name,
+              subtitle: countLabel(count),
+              separator: !last,
+              showChevron: playlist.isFavorites,
               trailing: playlist.isFavorites
                   ? null
                   : PopupMenuButton<String>(
-                      tooltip: 'Más opciones',
-                      icon: Icon(Icons.more_vert_rounded, color: context.textSubtle),
+                      tooltip: 'Opciones de la lista',
+                      icon: Icon(Icons.more_horiz_rounded, color: context.textMuted),
                       onSelected: (action) async {
                         if (action == 'rename') {
                           final name = await askPlaylistName(context,
@@ -632,14 +726,12 @@ class _PlaylistsTab extends StatelessWidget {
                           playlists.delete(playlist);
                         }
                       },
-                      itemBuilder: (_) => const [
-                        PopupMenuItem(value: 'rename', child: Text('Cambiar nombre')),
-                        PopupMenuItem(value: 'delete', child: Text('Eliminar lista')),
+                      itemBuilder: (_) => [
+                        _LibraryScreenState._menuItem('rename', Icons.edit_outlined, 'Cambiar nombre'),
+                        _LibraryScreenState._menuItem('delete', Icons.delete_outline_rounded, 'Eliminar lista'),
                       ],
                     ),
-              onTap: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(builder: (_) => PlaylistScreen(playlistId: playlist.id)),
-              ),
+              onTap: () => Navigator.of(context).push(PlaylistScreen.route(playlist.id)),
             );
           },
         );
@@ -647,8 +739,6 @@ class _PlaylistsTab extends StatelessWidget {
     );
   }
 }
-
-String _songCount(int n) => '$n ${n == 1 ? 'canción' : 'canciones'}';
 
 void _openSongList(BuildContext context, SongListScreen screen) =>
     Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => screen));
@@ -661,20 +751,21 @@ class _GenresTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (genres.isEmpty) return _noResults;
+    if (genres.isEmpty) return const _NoResults();
     return RefreshIndicator(
       onRefresh: onRefresh,
       child: ListView.builder(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.symmetric(vertical: 8),
+        padding: _listPadding(context),
         itemCount: genres.length,
         itemBuilder: (context, i) {
           final genre = genres[i];
-          return ListTile(
-            leading: Artwork(path: genre.songs.first.path, size: 52),
-            title: Text(genre.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-            subtitle: Text(_songCount(genre.songs.length), style: TextStyle(color: context.textMuted)),
-            trailing: Icon(Icons.chevron_right_rounded, color: context.textFaint),
+          return NavRow(
+            leading: Artwork(path: genre.songs.first.path, size: 52, radius: 8),
+            leadingSize: 52,
+            title: genre.name,
+            subtitle: countLabel(genre.songs.length),
+            separator: i < genres.length - 1,
             onTap: () {
               final songs = sortSongs(genre.songs, SongSort.artist);
               _openSongList(
@@ -695,28 +786,21 @@ class _FoldersTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (folders.isEmpty) return _noResults;
+    if (folders.isEmpty) return const _NoResults();
     return RefreshIndicator(
       onRefresh: onRefresh,
       child: ListView.builder(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.symmetric(vertical: 8),
+        padding: _listPadding(context),
         itemCount: folders.length,
         itemBuilder: (context, i) {
           final folder = folders[i];
-          return ListTile(
-            leading: SizedBox(
-              width: 52,
-              child: Icon(Icons.folder_rounded, size: 40, color: context.textSubtle),
-            ),
-            title: Text(folder.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-            subtitle: Text(
-              '${_songCount(folder.songs.length)} · ${folder.parent}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: context.textMuted),
-            ),
-            trailing: Icon(Icons.chevron_right_rounded, color: context.textFaint),
+          return NavRow(
+            leading: IconTile(Icons.folder_rounded, size: 52, color: context.textMuted),
+            leadingSize: 52,
+            title: folder.name,
+            subtitle: '${countLabel(folder.songs.length)} · ${folder.parent}',
+            separator: i < folders.length - 1,
             onTap: () {
               // Dentro de una carpeta: por álbum y número de pista.
               final songs = sortSongs(folder.songs, SongSort.album);
@@ -745,7 +829,7 @@ class _SmartList {
   final String name;
   final IconData icon;
   final List<Color> colors;
-  final void Function(BuildContext context) open;
+  final void Function(BuildContext context, _SmartList list) open;
 
   static const recentLimit = 50;
 
@@ -754,12 +838,13 @@ class _SmartList {
         'Agregadas recientemente',
         Icons.schedule_rounded,
         const [Color(0xff2a6fdb), Color(0xff1b3a7a)],
-        (context) => _openSongList(
+        (context, list) => _openSongList(
               context,
               SongListScreen(
-                title: 'Agregadas recientemente',
+                title: list.name,
                 subtitle: 'Las $recentLimit más nuevas en tu biblioteca',
-                icon: Icons.schedule_rounded,
+                icon: list.icon,
+                colors: list.colors,
                 listenable: libraryIndex,
                 songs: () => sortSongs(libraryIndex.value.values.toList(), SongSort.added).take(recentLimit).toList(),
               ),
@@ -768,12 +853,13 @@ class _SmartList {
         'Más escuchadas',
         Icons.trending_up_rounded,
         const [Color(0xffe08a1e), Color(0xff8a4a10)],
-        (context) => _openSongList(
+        (context, list) => _openSongList(
               context,
               SongListScreen(
-                title: 'Más escuchadas',
+                title: list.name,
                 subtitle: 'Se cuenta una reproducción al escuchar 30 s o la mitad de la canción',
-                icon: Icons.trending_up_rounded,
+                icon: list.icon,
+                colors: list.colors,
                 listenable: Listenable.merge([libraryIndex, playStats]),
                 songs: () => playStats.mostPlayed(libraryIndex.value.values),
                 songSubtitle: _playsSubtitle,
@@ -784,28 +870,30 @@ class _SmartList {
 }
 
 class _SmartListTile extends StatelessWidget {
-  const _SmartListTile(this.list);
+  const _SmartListTile(this.list, {required this.separator});
 
   final _SmartList list;
+  final bool separator;
 
   @override
-  Widget build(BuildContext context) => ListTile(
+  Widget build(BuildContext context) => NavRow(
         leading: Container(
           width: 52,
           height: 52,
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(6),
+            borderRadius: BorderRadius.circular(8),
             gradient: LinearGradient(
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
               colors: list.colors,
             ),
           ),
-          child: Icon(list.icon, color: Colors.white, size: 28),
+          child: Icon(list.icon, color: Colors.white, size: 26),
         ),
-        title: Text(list.name),
-        subtitle: Text('Automática', style: TextStyle(color: context.textMuted)),
-        trailing: Icon(Icons.chevron_right_rounded, color: context.textFaint),
-        onTap: () => list.open(context),
+        leadingSize: 52,
+        title: list.name,
+        subtitle: 'Automática',
+        separator: separator,
+        onTap: () => list.open(context, list),
       );
 }

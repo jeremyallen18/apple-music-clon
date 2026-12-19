@@ -31,14 +31,30 @@ class Artist {
   String get coverPath => albums.isNotEmpty ? albums.first.coverPath : songs.first.path;
 }
 
+/// Clave con la que [groupAlbums] junta las pistas de un mismo álbum.
+String albumKey(Song s) {
+  final owner = s.albumArtist ?? (s.album == kUnknownAlbum ? s.artist : '');
+  return '${s.album.toLowerCase()}\u0000${owner.toLowerCase()}';
+}
+
+/// Las demás pistas de [songs] que [groupAlbums] pondría en el álbum de [song].
+/// Vacío si no tiene álbum: "Álbum desconocido" junta sencillos sueltos.
+List<Song> otherSongsOfAlbum(Song song, Iterable<Song> songs) {
+  if (song.album == kUnknownAlbum) return const [];
+  final key = albumKey(song);
+  return [
+    for (final s in songs)
+      if (s.path != song.path && albumKey(s) == key) s
+  ];
+}
+
 /// Agrupa por álbum. Un álbum con nombre junta las pistas de varios artistas
 /// (recopilatorios); las pistas sin álbum se separan por artista.
 List<Album> groupAlbums(List<Song> songs) {
   final key = _keyMemo();
   final groups = <String, List<Song>>{};
   for (final s in songs) {
-    final owner = s.albumArtist ?? (s.album == kUnknownAlbum ? s.artist : '');
-    groups.putIfAbsent('${s.album.toLowerCase()}\u0000${owner.toLowerCase()}', () => []).add(s);
+    groups.putIfAbsent(albumKey(s), () => []).add(s);
   }
 
   final albums = groups.values.map((list) {

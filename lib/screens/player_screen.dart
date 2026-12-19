@@ -1,3 +1,6 @@
+import 'dart:math';
+
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -8,30 +11,39 @@ import '../services/player_controller.dart';
 import '../services/playlist_store.dart';
 import '../services/tag_editor.dart';
 import '../services/ui_settings.dart';
-import '../utils/format.dart';
+import '../utils/layout.dart';
+import '../widgets/app_sheet.dart';
 import '../widgets/artwork.dart';
 import '../widgets/current_song_background.dart';
-import '../widgets/playlist_dialogs.dart';
+import '../widgets/grouped_list.dart';
+import '../widgets/list_rows.dart';
+import '../widgets/lyrics_language_picker.dart';
 import '../widgets/player_lyrics.dart';
 import '../widgets/player_sheets.dart';
+import '../widgets/playlist_dialogs.dart';
+import '../widgets/pressable.dart';
+import '../widgets/transport.dart';
+import 'album_screen.dart';
 import 'animation_settings_screen.dart';
+import 'artist_screen.dart';
 import 'edit_tags_screen.dart';
 import 'lyrics_screen.dart';
 import 'queue_screen.dart';
 import 'sound_screen.dart';
-import '../widgets/lyrics_language_picker.dart';
 
 /// Duración de una animación del grupo [kind]: cero si el usuario lo desactivó.
 Duration _a(AnimationKind kind, int ms) => animations.duration(kind, Duration(milliseconds: ms));
 
 /// Reproductor a pantalla completa.
-/// - Deslizar hacia abajo: se cierra.
+/// - Deslizar hacia abajo (o tocar la barrita de arriba): se cierra.
 /// - Deslizar la portada a la izquierda o derecha: siguiente o anterior.
 class PlayerScreen extends StatefulWidget {
   const PlayerScreen({super.key});
 
+  // Ruta opaca: con el reproductor abierto, Flutter deja de dibujar la pantalla
+  // de abajo (con sus desenfoques y animaciones). Mientras sube o baja, y al
+  // arrastrarlo para cerrar (ver _showScreenBelow), la de abajo sí se ve.
   static Route<void> route() => PageRouteBuilder(
-        opaque: false,
         transitionDuration: _a(AnimationKind.screens, 350),
         reverseTransitionDuration: _a(AnimationKind.screens, 250),
         pageBuilder: (_, __, ___) => const AlwaysDark(child: PlayerScreen()),
@@ -64,6 +76,26 @@ class _PlayerScreenState extends State<PlayerScreen> with SingleTickerProviderSt
     super.dispose();
   }
 
+  ModalRoute<Object?>? _route;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _route = ModalRoute.of(context);
+  }
+
+  /// Al arrastrar para cerrar debe verse la pantalla de abajo; en reposo se
+  /// vuelve a tapar para no dibujarla. Solo con la ruta ya abierta: mientras
+  /// anima, Flutter la mantiene visible por su cuenta.
+  void _showScreenBelow(bool show) {
+    final route = _route;
+    if (route == null || route.overlayEntries.isEmpty) return;
+    if (!show && !(route.isActive && (route.animation?.isCompleted ?? false))) return;
+    route.overlayEntries.first.opaque = !show;
+  }
+
+  void _onVerticalStart(DragStartDetails d) => _showScreenBelow(true);
+
   void _onVerticalUpdate(DragUpdateDetails d) {
     _dy.value = (_dy.value + d.delta.dy).clamp(0.0, double.infinity);
   }
@@ -73,18 +105,39 @@ class _PlayerScreenState extends State<PlayerScreen> with SingleTickerProviderSt
     if ((d.primaryVelocity ?? 0) > 300 || _dy.value > height * 0.25) {
       Navigator.of(context).pop();
     } else {
-      _dy.animateTo(0, duration: _a(AnimationKind.screens, 300), curve: Curves.easeOutCubic);
+      _snapBack();
     }
+  }
+
+  void _snapBack() {
+    _dy.animateTo(0, duration: _a(AnimationKind.screens, 300), curve: Curves.easeOutCubic).whenCompleteOrCancel(() {
+      if (mounted && _dy.value == 0) _showScreenBelow(false);
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
       animation: _dy,
-      builder: (context, child) => Transform.translate(offset: Offset(0, _dy.value), child: child),
+      builder: (context, child) {
+        // Al arrastrarlo hacia abajo, se ve como una tarjeta con las esquinas redondeadas.
+        // El ClipRRect siempre está (sin recortar en reposo): si apareciera recién al
+        // arrastrar, el árbol cambiaría a mitad del gesto y este se perdería.
+        final radius = (_dy.value / 6).clamp(0.0, 28.0);
+        return Transform.translate(
+          offset: Offset(0, _dy.value),
+          child: ClipRRect(
+            borderRadius: BorderRadius.vertical(top: Radius.circular(radius)),
+            clipBehavior: radius == 0 ? Clip.none : Clip.antiAlias,
+            child: child,
+          ),
+        );
+      },
       child: GestureDetector(
+        onVerticalDragStart: _onVerticalStart,
         onVerticalDragUpdate: _onVerticalUpdate,
         onVerticalDragEnd: _onVerticalEnd,
+        onVerticalDragCancel: _snapBack,
         child: Scaffold(
           body: CurrentSongBackground(
             child: SafeArea(
@@ -93,7 +146,14 @@ class _PlayerScreenState extends State<PlayerScreen> with SingleTickerProviderSt
                 builder: (context, _) {
                   final song = player.current;
                   if (song == null) {
-                    return const Center(child: Text('Nada en reproducción'));
+                    return Column(
+                      children: [
+                        _Grabber(onTap: () => Navigator.of(context).pop()),
+                        const Expanded(
+                          child: Center(child: Text('Nada en reproducción', style: TextStyle(color: Colors.white70))),
+                        ),
+                      ],
+                    );
                   }
                   return _content(context, song);
                 },
@@ -106,16 +166,17 @@ class _PlayerScreenState extends State<PlayerScreen> with SingleTickerProviderSt
   }
 
   Widget _content(BuildContext context, Song song) {
+    if (context.isLandscape) return _sideBySide(context, song);
     return LayoutBuilder(builder: (context, constraints) {
       // La portada se dibuja a un tamaño fijo y se reduce con FittedBox
       // cuando se abren las opciones extra (así no se vuelve a decodificar).
-      final artSize = (constraints.maxWidth - 64).clamp(120.0, 600.0);
+      final artSize = (constraints.maxWidth - 56).clamp(120.0, 600.0);
       return Column(
         children: [
-          _Header(song: song),
+          _Grabber(onTap: () => Navigator.of(context).pop()),
           Expanded(
             child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 16),
+              padding: const EdgeInsets.symmetric(vertical: 12),
               child: Center(
                 child: FittedBox(
                   fit: BoxFit.scaleDown,
@@ -124,153 +185,196 @@ class _PlayerScreenState extends State<PlayerScreen> with SingleTickerProviderSt
               ),
             ),
           ),
-          PlayerLyrics(
-            song: song,
-            onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const LyricsScreen())),
-          ),
-          const SizedBox(height: 8),
-          Padding(
-            padding: const EdgeInsets.only(left: 28, right: 16),
-            child: Row(
-              children: [
-                Expanded(child: _SongTitle(song: song)),
-                _FavoriteButton(song: song),
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
-          const _SeekBar(),
-          const SizedBox(height: 8),
-          const _Controls(),
-          const SizedBox(height: 8),
-          _BottomBar(
-            expanded: _showMore,
-            onToggle: () => setState(() => _showMore = !_showMore),
-          ),
-          AnimatedSize(
-            duration: _a(AnimationKind.screens, 280),
-            curve: Curves.easeOutCubic,
-            alignment: Alignment.topCenter,
-            child: _showMore ? _MoreOptions(song: song) : const SizedBox(width: double.infinity),
-          ),
-          const SizedBox(height: 12),
+          ..._details(song),
+          const SizedBox(height: 10),
         ],
       );
     });
   }
-}
 
-class _Header extends StatelessWidget {
-  const _Header({required this.song});
-
-  final Song song;
-
-  @override
-  Widget build(BuildContext context) {
+  /// En horizontal no cabe todo en una columna: la portada va a la izquierda,
+  /// con la barrita de cerrar encima, y el título con los controles a la
+  /// derecha, que así aprovechan todo el alto.
+  Widget _sideBySide(BuildContext context, Song song) {
     return Row(
       children: [
-        const SizedBox(width: 56),
-        const Spacer(),
-        IconButton(
-          tooltip: 'Cerrar',
-          iconSize: 36,
-          icon: const Icon(Icons.keyboard_arrow_down_rounded),
-          onPressed: () => Navigator.of(context).pop(),
-        ),
-        const Spacer(),
-        Padding(
-          padding: const EdgeInsets.only(right: 8),
-          child: IconButton(
-            tooltip: 'Ajustes',
-            icon: const Icon(Icons.settings_outlined),
-            onPressed: () => showPlayerSettings(context, song),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-/// Hoja de ajustes del reproductor: editar la canción, sonido, velocidad, temporizador.
-Future<void> showPlayerSettings(BuildContext context, Song song) {
-  void go(BuildContext sheetContext, VoidCallback action) {
-    Navigator.pop(sheetContext);
-    action();
-  }
-
-  return showModalBottomSheet<void>(
-    context: context,
-    showDragHandle: true,
-    isScrollControlled: true, // Crece según su contenido y se desplaza si no cabe.
-    builder: (sheetContext) => SafeArea(
-      child: ListenableBuilder(
-        listenable: Listenable.merge([player, uiSettings]),
-        builder: (_, __) => SingleChildScrollView(
+        Expanded(
           child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              ListTile(
-                leading: Artwork(path: song.path, size: 44),
-                title: Text(song.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                subtitle: Text(song.artist, maxLines: 1, overflow: TextOverflow.ellipsis),
-              ),
-              const Divider(height: 8),
-              if (TagEditor.canEdit(song.path))
-                ListTile(
-                  leading: const Icon(Icons.edit_rounded),
-                  title: const Text('Editar datos de la canción'),
-                  subtitle: const Text('Título, artista, álbum, portada…'),
-                  onTap: () => go(sheetContext, () => EditTagsScreen.open(context, song)),
-                ),
-              ListTile(
-                leading: const Icon(Icons.equalizer_rounded),
-                title: const Text('Sonido'),
-                subtitle: const Text('Ecualizador y transición entre canciones'),
-                onTap: () => go(sheetContext, () => Navigator.of(context).push(SoundScreen.route())),
-              ),
-              ListTile(
-                leading: const Icon(Icons.speed_rounded),
-                title: const Text('Velocidad'),
-                trailing: Text(speedLabel(player.speed),
-                    style: TextStyle(fontWeight: FontWeight.bold, color: player.speed == 1 ? Colors.white70 : kAccent)),
-                onTap: () => go(sheetContext, () => showSpeedSheet(context)),
-              ),
-              ListTile(
-                leading: Icon(Icons.bedtime_outlined, color: player.sleepTimerActive ? kAccent : null),
-                title: const Text('Temporizador'),
-                trailing: player.sleepTimerActive
-                    ? const SleepTimerStatus(
-                        short: true,
-                        style: TextStyle(color: kAccent, fontWeight: FontWeight.w600),
-                      )
-                    : null,
-                onTap: () => go(sheetContext, () => showSleepTimerSheet(context)),
-              ),
-              SwitchListTile(
-                secondary: const Icon(Icons.subtitles_outlined),
-                title: const Text('Letra en el reproductor'),
-                subtitle: const Text('Muestra la línea que suena entre la portada y el título'),
-                value: uiSettings.playerLyrics,
-                onChanged: uiSettings.setPlayerLyrics,
-              ),
-              const Padding(
-                padding: EdgeInsets.fromLTRB(20, 4, 20, 8),
-                child: Text('Idioma de la letra'),
-              ),
-              const Padding(
-                padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
-                child: LyricsLanguagePicker(),
-              ),
-              ListTile(
-                leading: const Icon(Icons.animation_rounded),
-                title: const Text('Animaciones'),
-                subtitle: Text(animations.enabled ? 'Elige cuáles quieres ver' : 'Desactivadas'),
-                onTap: () => go(sheetContext, () => Navigator.of(context).push(AnimationSettingsScreen.route())),
+              _Grabber(onTap: () => Navigator.of(context).pop()),
+              Expanded(
+                child: LayoutBuilder(builder: (context, constraints) {
+                  final artSize = min(constraints.maxWidth - 48, constraints.maxHeight - 32).clamp(120.0, 600.0);
+                  return Center(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: _SwipeArtwork(song: song, size: artSize),
+                    ),
+                  );
+                }),
               ),
             ],
           ),
         ),
+        Expanded(
+          child: LayoutBuilder(builder: (context, constraints) {
+            // La línea de letra cede su lugar a las opciones extra y en pantallas
+            // bajas (la letra completa sigue en el botón Letra).
+            final textScale = MediaQuery.textScalerOf(context).scale(16) / 16;
+            final lyrics = !_showMore && constraints.maxHeight >= 340 * textScale;
+            return _CenterOrScroll(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 480),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: _details(song, lyrics: lyrics),
+                ),
+              ),
+            );
+          }),
+        ),
+      ],
+    );
+  }
+
+  /// Letra, título, progreso, controles y opciones: debajo de la portada en
+  /// vertical y a su lado en horizontal. Sin [lyrics] no muestra la línea de letra.
+  List<Widget> _details(Song song, {bool lyrics = true}) {
+    return [
+      AnimatedSize(
+        duration: _a(AnimationKind.screens, 280),
+        curve: Curves.easeOutCubic,
+        alignment: Alignment.topCenter,
+        child: lyrics
+            ? PlayerLyrics(
+                song: song,
+                onTap: () => Navigator.of(context).push(LyricsScreen.route()),
+              )
+            : const SizedBox(width: double.infinity),
+      ),
+      const SizedBox(height: 8),
+      Padding(
+        padding: const EdgeInsets.only(left: 28, right: 14),
+        child: Row(
+          children: [
+            Expanded(child: _SongTitle(song: song)),
+            _FavoriteButton(song: song),
+          ],
+        ),
+      ),
+      const SizedBox(height: 12),
+      const SeekBar(),
+      const SizedBox(height: 2),
+      const _Controls(),
+      const SizedBox(height: 2),
+      _BottomBar(
+        expanded: _showMore,
+        onToggle: () => setState(() => _showMore = !_showMore),
+      ),
+      AnimatedSize(
+        duration: _a(AnimationKind.screens, 280),
+        curve: Curves.easeOutCubic,
+        alignment: Alignment.topCenter,
+        child: _showMore ? _MoreOptions(song: song) : const SizedBox(width: double.infinity),
+      ),
+    ];
+  }
+}
+
+/// Centra [child] en el alto disponible. Si no cabe (letra en pantalla,
+/// opciones abiertas o texto grande), se desplaza en lugar de cortarse.
+/// Mientras cabe no se puede desplazar, así deslizar hacia abajo sigue cerrando el reproductor.
+class _CenterOrScroll extends StatelessWidget {
+  const _CenterOrScroll({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+        builder: (context, constraints) => SingleChildScrollView(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight),
+            child: Center(child: child),
+          ),
+        ),
+      );
+}
+
+/// Barrita de arriba: indica que la pantalla se cierra deslizando hacia abajo.
+/// Al tocarla también se cierra.
+class _Grabber extends StatelessWidget {
+  const _Grabber({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: 'Cerrar el reproductor',
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: SizedBox(
+          height: 32,
+          width: 120,
+          child: Center(
+            child: Container(
+              width: 38,
+              height: 5,
+              decoration: BoxDecoration(color: Colors.white38, borderRadius: BorderRadius.circular(3)),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Ajustes del reproductor: letra en pantalla, idioma de la letra y animaciones.
+Future<void> showPlayerPreferences(BuildContext context) {
+  return showAppSheet<void>(
+    context,
+    builder: (sheetContext) => ListenableBuilder(
+      listenable: Listenable.merge([uiSettings, animations]),
+      builder: (_, __) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const SheetHeader(title: 'Ajustes del reproductor'),
+          SettingsSwitchRow(
+            icon: const RowIcon(Icons.subtitles_rounded, color: Color(0xffff9f0a)),
+            title: 'Letra en el reproductor',
+            subtitle: 'La línea que suena, entre la portada y el título',
+            value: uiSettings.playerLyrics,
+            onChanged: uiSettings.setPlayerLyrics,
+          ),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 12, 16, 8),
+            child: Row(
+              children: [
+                RowIcon(Icons.translate_rounded, color: Color(0xff0a84ff)),
+                SizedBox(width: 14),
+                Text('Idioma de la letra', style: TextStyle(fontSize: 16)),
+              ],
+            ),
+          ),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: LyricsLanguagePicker(),
+          ),
+          SettingsRow(
+            icon: const RowIcon(Icons.animation_rounded, color: Color(0xffbf5af2)),
+            title: 'Animaciones',
+            value: animations.enabled ? 'Activadas' : 'Desactivadas',
+            showChevron: true,
+            onTap: () {
+              Navigator.pop(sheetContext);
+              Navigator.of(context).push(AnimationSettingsScreen.route());
+            },
+          ),
+        ],
       ),
     ),
   );
@@ -357,10 +461,10 @@ class _SwipeArtworkState extends State<_SwipeArtwork> with TickerProviderStateMi
       child: RepaintBoundary(
         child: DecoratedBox(
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(12),
-            boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))],
+            borderRadius: BorderRadius.circular(14),
+            boxShadow: const [BoxShadow(color: Colors.black45, blurRadius: 32, offset: Offset(0, 14))],
           ),
-          child: Artwork(path: widget.song.path, size: widget.size, radius: 12),
+          child: Artwork(path: widget.song.path, size: widget.size, radius: 14),
         ),
       ),
     );
@@ -401,14 +505,48 @@ class _SwipeArtworkState extends State<_SwipeArtwork> with TickerProviderStateMi
   }
 }
 
-/// Título y artista; al cambiar de canción el texto entra deslizándose.
-class _SongTitle extends StatelessWidget {
+/// Título, artista y álbum; al cambiar de canción el texto entra deslizándose.
+/// Tocar el artista o el álbum cierra el reproductor y los abre.
+class _SongTitle extends StatefulWidget {
   const _SongTitle({required this.song});
 
   final Song song;
 
   @override
+  State<_SongTitle> createState() => _SongTitleState();
+}
+
+class _SongTitleState extends State<_SongTitle> {
+  late final _artistTap = TapGestureRecognizer()..onTap = _openArtist;
+  late final _albumTap = TapGestureRecognizer()..onTap = _openAlbum;
+
+  @override
+  void dispose() {
+    _artistTap.dispose();
+    _albumTap.dispose();
+    super.dispose();
+  }
+
+  void _go(Route<void> route) {
+    final navigator = Navigator.of(context);
+    navigator.pop();
+    navigator.push(route);
+  }
+
+  void _openArtist() {
+    final artist = ArtistScreen.artistNamed(widget.song.artist);
+    if (artist != null) _go(ArtistScreen.route(artist));
+  }
+
+  void _openAlbum() {
+    final album = AlbumScreen.albumOf(widget.song);
+    if (album != null) _go(AlbumScreen.route(album));
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final song = widget.song;
+    final hasAlbum = song.album != kUnknownAlbum;
     return AnimatedSwitcher(
       duration: _a(AnimationKind.controls, 300),
       switchInCurve: Curves.easeOutCubic,
@@ -428,181 +566,101 @@ class _SongTitle extends StatelessWidget {
         key: ValueKey(song.path),
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(song.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 4),
-          Text('${song.artist} · ${song.album}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 16, color: Colors.white70)),
+          Text(
+            song.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700, letterSpacing: -0.4, height: 1.2),
+          ),
+          const SizedBox(height: 2),
+          Text.rich(
+            TextSpan(children: [
+              TextSpan(text: song.artist, recognizer: _artistTap),
+              if (hasAlbum) ...[
+                const TextSpan(text: ' · '),
+                TextSpan(text: song.album, recognizer: _albumTap),
+              ],
+            ]),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 17, color: Colors.white60, height: 1.3),
+          ),
         ],
       ),
     );
   }
 }
 
-class _SeekBar extends StatefulWidget {
-  const _SeekBar();
-
-  @override
-  State<_SeekBar> createState() => _SeekBarState();
-}
-
-class _SeekBarState extends State<_SeekBar> {
-  double? _dragValue; // Mientras se arrastra, no se sigue la posición real.
-
-  @override
-  Widget build(BuildContext context) {
-    final dragging = _dragValue != null;
-    return ValueListenableBuilder<Duration>(
-      valueListenable: player.duration,
-      builder: (context, total, _) => ValueListenableBuilder<Duration>(
-        valueListenable: player.position,
-        builder: (context, pos, _) {
-          final max = total.inMilliseconds.toDouble();
-          final value = (_dragValue ?? pos.inMilliseconds.toDouble()).clamp(0.0, max <= 0 ? 0.0 : max);
-          final shown = Duration(milliseconds: value.round());
-          return Column(
-            children: [
-              // Al arrastrar, la barra se engrosa para que se note que se está tocando.
-              TweenAnimationBuilder<double>(
-                tween: Tween(end: dragging ? 1 : 0),
-                duration: _a(AnimationKind.controls, 200),
-                curve: Curves.easeOut,
-                builder: (context, t, slider) => SliderTheme(
-                  data: SliderTheme.of(context).copyWith(
-                    trackHeight: 4 + 4 * t,
-                    activeTrackColor: Colors.white,
-                    inactiveTrackColor: Colors.white24,
-                    thumbColor: Colors.white,
-                    thumbShape: RoundSliderThumbShape(enabledThumbRadius: 6 + 3 * t),
-                    overlayShape: SliderComponentShape.noOverlay,
-                  ),
-                  child: slider!,
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 28),
-                  child: SizedBox(
-                    height: 24,
-                    child: Slider(
-                      min: 0,
-                      max: max <= 0 ? 1 : max,
-                      value: max <= 0 ? 0 : value,
-                      onChanged: max <= 0 ? null : (v) => setState(() => _dragValue = v),
-                      onChangeEnd: (v) {
-                        player.seek(Duration(milliseconds: v.round()));
-                        setState(() => _dragValue = null);
-                      },
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 4),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 28),
-                child: DefaultTextStyle.merge(
-                  style: TextStyle(
-                    color: dragging ? Colors.white : Colors.white70,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(formatDuration(shown)),
-                      Text('-${formatDuration(total - shown)}'),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-  }
-}
-
-/// Encoge un poco lo que contiene mientras se mantiene presionado.
-class _PressScale extends StatefulWidget {
-  const _PressScale({required this.child, this.scale = 0.86});
-
-  final Widget child;
-  final double scale;
-
-  @override
-  State<_PressScale> createState() => _PressScaleState();
-}
-
-class _PressScaleState extends State<_PressScale> {
-  bool _pressed = false;
-
-  void _set(bool value) {
-    if (_pressed != value) setState(() => _pressed = value);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (!animations.allows(AnimationKind.controls)) return widget.child;
-    return Listener(
-      onPointerDown: (_) => _set(true),
-      onPointerUp: (_) => _set(false),
-      onPointerCancel: (_) => _set(false),
-      child: AnimatedScale(
-        scale: _pressed ? widget.scale : 1,
-        duration: Duration(milliseconds: _pressed ? 90 : 220),
-        curve: _pressed ? Curves.easeOut : Curves.easeOutBack,
-        child: widget.child,
-      ),
-    );
-  }
-}
-
+/// Aleatorio, anterior, reproducir/pausar, siguiente y repetir.
+/// Escucha al reproductor por su cuenta: la pantalla lo crea como `const`, y
+/// Flutter no vuelve a construir un widget `const` cuando se reconstruye su padre.
 class _Controls extends StatelessWidget {
   const _Controls();
 
+  /// Ancho que necesitan los cinco botones con sus márgenes (y un poco de aire entre ellos).
+  static const _minWidth = 344.0;
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(
+        // Con menos ancho (horizontal en un teléfono chico) se achican en lugar de desbordarse.
+        builder: (context, constraints) => FittedBox(
+          fit: BoxFit.scaleDown,
+          child: SizedBox(
+            width: max(constraints.maxWidth, _minWidth),
+            child: ListenableBuilder(listenable: player, builder: (context, _) => _buttons()),
+          ),
+        ),
+      );
+
+  Widget _buttons() {
     final repeatIcon = player.loop == LoopMode.one ? Icons.repeat_one_rounded : Icons.repeat_rounded;
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-      children: [
-        _PressScale(
-          child: IconButton(
-            tooltip: 'Aleatorio',
-            iconSize: 26,
-            color: player.shuffle ? kAccent : Colors.white70,
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          _ToggleButton(
+            tooltip: player.shuffle ? 'Aleatorio: sí' : 'Aleatorio: no',
+            active: player.shuffle,
             icon: const Icon(Icons.shuffle_rounded),
             onPressed: player.toggleShuffle,
           ),
-        ),
-        _PressScale(
-          child: IconButton(
-            tooltip: 'Anterior',
-            iconSize: 48,
-            icon: const Icon(Icons.skip_previous_rounded),
-            onPressed: player.skipToPrevious,
+          PressScale(
+            child: IconButton(
+              tooltip: 'Anterior',
+              iconSize: 46,
+              color: Colors.white,
+              icon: const Icon(Icons.fast_rewind_rounded),
+              onPressed: player.skipToPrevious,
+            ),
           ),
-        ),
-        const _PressScale(scale: 0.9, child: _PlayPauseButton()),
-        _PressScale(
-          child: IconButton(
-            tooltip: 'Siguiente',
-            iconSize: 48,
-            icon: const Icon(Icons.skip_next_rounded),
-            onPressed: player.hasNext ? player.skipToNext : null,
+          PressScale(
+            scale: 0.86,
+            child: IconButton(
+              tooltip: player.isPlaying ? 'Pausar' : 'Reproducir',
+              iconSize: 68,
+              color: Colors.white,
+              icon: PlayPauseIcon(playing: player.isPlaying, size: 68, color: Colors.white),
+              onPressed: player.togglePlay,
+            ),
           ),
-        ),
-        _PressScale(
-          child: IconButton(
+          PressScale(
+            child: IconButton(
+              tooltip: 'Siguiente',
+              iconSize: 46,
+              color: Colors.white,
+              disabledColor: Colors.white30,
+              icon: const Icon(Icons.fast_forward_rounded),
+              onPressed: player.hasNext ? player.skipToNext : null,
+            ),
+          ),
+          _ToggleButton(
             tooltip: switch (player.loop) {
               LoopMode.off => 'Repetir: no',
               LoopMode.all => 'Repetir: todas',
               LoopMode.one => 'Repetir: una',
             },
-            iconSize: 26,
-            color: player.loop == LoopMode.off ? Colors.white70 : kAccent,
+            active: player.loop != LoopMode.off,
             icon: AnimatedSwitcher(
               duration: _a(AnimationKind.controls, 200),
               transitionBuilder: (child, animation) => ScaleTransition(scale: animation, child: child),
@@ -610,54 +668,49 @@ class _Controls extends StatelessWidget {
             ),
             onPressed: player.cycleLoop,
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
 
-/// Botón de reproducir/pausar con el ícono que se transforma.
-class _PlayPauseButton extends StatefulWidget {
-  const _PlayPauseButton();
+/// Aleatorio y repetir: encendidos se ven como una pastilla clara con el ícono oscuro.
+class _ToggleButton extends StatelessWidget {
+  const _ToggleButton({required this.tooltip, required this.active, required this.icon, required this.onPressed});
 
-  @override
-  State<_PlayPauseButton> createState() => _PlayPauseButtonState();
-}
-
-class _PlayPauseButtonState extends State<_PlayPauseButton> with SingleTickerProviderStateMixin {
-  late final AnimationController _icon = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 250),
-    value: player.isPlaying ? 1 : 0,
-  );
-
-  @override
-  void dispose() {
-    _icon.dispose();
-    super.dispose();
-  }
+  final String tooltip;
+  final bool active;
+  final Widget icon;
+  final VoidCallback onPressed;
 
   @override
   Widget build(BuildContext context) {
-    final playing = player.isPlaying;
-    if (!animations.allows(AnimationKind.controls)) {
-      _icon.value = playing ? 1 : 0; // Sin animación: cambia de golpe.
-    } else if (playing && _icon.status != AnimationStatus.forward && _icon.value < 1) {
-      _icon.forward();
-    } else if (!playing && _icon.status != AnimationStatus.reverse && _icon.value > 0) {
-      _icon.reverse();
-    }
-    return IconButton.filled(
-      tooltip: playing ? 'Pausar' : 'Reproducir',
-      iconSize: 52,
-      style: IconButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black),
-      icon: AnimatedIcon(icon: AnimatedIcons.play_pause, progress: _icon),
-      onPressed: player.togglePlay,
+    return PressScale(
+      child: Semantics(
+        toggled: active,
+        child: IconButton(
+          tooltip: tooltip,
+          onPressed: onPressed,
+          icon: AnimatedContainer(
+            duration: _a(AnimationKind.controls, 200),
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              color: active ? Colors.white.withValues(alpha: 0.9) : Colors.transparent,
+              borderRadius: BorderRadius.circular(9),
+            ),
+            child: IconTheme.merge(
+              data: IconThemeData(size: 22, color: active ? const Color(0xff1c1c1e) : Colors.white60),
+              child: Center(child: icon),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
 
-/// Fila inferior: solo letra, cola y el botón que muestra el resto de opciones.
+/// Fila inferior: letra, cola y el botón que muestra el resto de opciones.
 class _BottomBar extends StatelessWidget {
   const _BottomBar({required this.expanded, required this.onToggle});
 
@@ -671,21 +724,19 @@ class _BottomBar extends StatelessWidget {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceEvenly,
       children: [
-        _PressScale(
+        PressScale(
           child: IconButton(
             tooltip: 'Letra',
-            iconSize: 26,
+            iconSize: 24,
             color: Colors.white70,
             icon: const Icon(Icons.lyrics_outlined),
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(builder: (_) => const LyricsScreen()),
-            ),
+            onPressed: () => Navigator.of(context).push(LyricsScreen.route()),
           ),
         ),
-        _PressScale(
+        PressScale(
           child: IconButton(
             tooltip: expanded ? 'Menos opciones' : 'Más opciones',
-            iconSize: 28,
+            iconSize: 26,
             color: expanded ? Colors.white : Colors.white70,
             onPressed: onToggle,
             icon: Badge(
@@ -701,15 +752,13 @@ class _BottomBar extends StatelessWidget {
             ),
           ),
         ),
-        _PressScale(
+        PressScale(
           child: IconButton(
             tooltip: 'Cola',
-            iconSize: 26,
+            iconSize: 24,
             color: Colors.white70,
             icon: const Icon(Icons.queue_music_rounded),
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(builder: (_) => const QueueScreen()),
-            ),
+            onPressed: () => Navigator.of(context).push(QueueScreen.route()),
           ),
         ),
       ],
@@ -730,52 +779,59 @@ class _MoreOptions extends StatelessWidget {
         label: 'Velocidad',
         active: player.speed != 1,
         onTap: () => showSpeedSheet(context),
-        child: Text(speedLabel(player.speed), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+        child: Text(speedLabel(player.speed), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
       ),
       _OptionButton(
-        label: player.sleepTimerActive ? null : 'Temporizador',
+        label: 'Temporizador',
         active: player.sleepTimerActive,
         onTap: () => showSleepTimerSheet(context),
         footer: player.sleepTimerActive
             ? const SleepTimerStatus(
                 short: true,
-                style: TextStyle(color: kAccent, fontSize: 11, fontWeight: FontWeight.w600),
+                style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
               )
             : null,
-        child: const Icon(Icons.bedtime_outlined, size: 26),
+        child: const Icon(Icons.bedtime_outlined, size: 22),
       ),
       _OptionButton(
         label: 'Agregar',
         onTap: () => showAddToPlaylist(context, [song]),
-        child: const Icon(Icons.library_add_rounded, size: 26),
+        child: const Icon(Icons.library_add_outlined, size: 22),
       ),
       if (TagEditor.canEdit(song.path))
         _OptionButton(
           label: 'Editar',
           onTap: () => EditTagsScreen.open(context, song),
-          child: const Icon(Icons.edit_rounded, size: 26),
+          child: const Icon(Icons.edit_outlined, size: 22),
         ),
       _OptionButton(
         label: 'Sonido',
         onTap: () => Navigator.of(context).push(SoundScreen.route()),
-        child: const Icon(Icons.equalizer_rounded, size: 26),
+        child: const Icon(Icons.equalizer_rounded, size: 22),
+      ),
+      _OptionButton(
+        label: 'Ajustes',
+        onTap: () => showPlayerPreferences(context),
+        child: const Icon(Icons.tune_rounded, size: 22),
       ),
     ];
     return Padding(
-      padding: const EdgeInsets.only(top: 4),
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           for (var i = 0; i < items.length; i++)
-            TweenAnimationBuilder<double>(
-              tween: Tween(begin: 0, end: 1),
-              duration: _a(AnimationKind.screens, 260 + 50 * i),
-              curve: Interval(i * 0.12, 1, curve: Curves.easeOutCubic),
-              builder: (context, t, child) => Opacity(
-                opacity: t,
-                child: Transform.translate(offset: Offset(0, 12 * (1 - t)), child: child),
+            Expanded(
+              child: TweenAnimationBuilder<double>(
+                tween: Tween(begin: 0, end: 1),
+                duration: _a(AnimationKind.screens, 260 + 50 * i),
+                curve: Interval(i * 0.1, 1, curve: Curves.easeOutCubic),
+                builder: (context, t, child) => Opacity(
+                  opacity: t,
+                  child: Transform.translate(offset: Offset(0, 12 * (1 - t)), child: child),
+                ),
+                child: items[i],
               ),
-              child: items[i],
             ),
         ],
       ),
@@ -784,39 +840,52 @@ class _MoreOptions extends StatelessWidget {
 }
 
 class _OptionButton extends StatelessWidget {
-  const _OptionButton({required this.child, required this.onTap, this.label, this.footer, this.active = false});
+  const _OptionButton({required this.child, required this.onTap, required this.label, this.footer, this.active = false});
 
   final Widget child;
   final VoidCallback onTap;
-  final String? label;
+  final String label;
   final Widget? footer;
   final bool active;
 
   @override
   Widget build(BuildContext context) {
-    final color = active ? kAccent : Colors.white70;
-    return _PressScale(
-      child: InkWell(
-        borderRadius: BorderRadius.circular(16),
+    final color = active ? const Color(0xff1c1c1e) : Colors.white;
+    return Semantics(
+      button: true,
+      label: label,
+      excludeSemantics: true,
+      child: Pressable(
         onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              SizedBox(
-                height: 28,
-                child: Center(
-                  child: IconTheme.merge(
-                    data: IconThemeData(color: color),
-                    child: DefaultTextStyle.merge(style: TextStyle(color: color), child: child),
-                  ),
+        scale: 0.9,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            AnimatedContainer(
+              duration: _a(AnimationKind.controls, 200),
+              width: 46,
+              height: 46,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: active ? Colors.white.withValues(alpha: 0.92) : Colors.white.withValues(alpha: 0.12),
+              ),
+              child: Center(
+                child: IconTheme.merge(
+                  data: IconThemeData(color: color),
+                  child: DefaultTextStyle.merge(style: TextStyle(color: color), child: child),
                 ),
               ),
-              const SizedBox(height: 4),
-              footer ?? Text(label ?? '', style: TextStyle(fontSize: 11, color: color)),
-            ],
-          ),
+            ),
+            const SizedBox(height: 6),
+            SizedBox(
+              height: 16,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: footer ??
+                    Text(label, maxLines: 1, style: const TextStyle(fontSize: 11, color: Colors.white70)),
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -831,11 +900,11 @@ class _FavoriteButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final liked = playlists.isFavorite(song.path);
-    return _PressScale(
+    return PressScale(
       child: IconButton(
         tooltip: liked ? 'Quitar de Favoritos' : 'Agregar a Favoritos',
-        iconSize: 30,
-        color: liked ? kAccent : Colors.white70,
+        iconSize: 28,
+        color: liked ? kAccent : Colors.white60,
         icon: AnimatedSwitcher(
           duration: _a(AnimationKind.controls, 300),
           transitionBuilder: (child, animation) => ScaleTransition(

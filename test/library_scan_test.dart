@@ -4,6 +4,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:musicplayer/models/song.dart';
 import 'package:musicplayer/services/library_service.dart';
 
+import 'audio_fixtures.dart';
+
 void main() {
   test('Song se guarda y se lee igual en JSON', () {
     const song = Song(
@@ -13,6 +15,21 @@ void main() {
     );
     final back = Song.fromJson(song.toJson());
     expect(back.toJson(), song.toJson());
+  });
+
+  test('un MP3 sin año no queda con el año 0, tampoco desde una caché vieja', () {
+    final dir = Directory.systemTemp.createTempSync('year_test');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final file = File('${dir.path}/clocks.mp3')
+      ..writeAsBytesSync([
+        ...id3Tag(3, [id3Frame(3, 'TIT2', id3Text('Clocks'))]),
+        ...silentMp3(),
+      ]);
+    final song = LibraryService.readSong(file, 0, file.lengthSync());
+    expect(song.title, 'Clocks');
+    expect(song.year, isNull); // Con 0, el editor no dejaba guardar y el álbum mostraba "0".
+    expect(Song.fromJson({...song.toJson(), 'y': 0}).year, isNull);
+    expect(Song.fromJson({...song.toJson(), 'y': 2002}).year, 2002);
   });
 
   group('escaneo incremental', () {

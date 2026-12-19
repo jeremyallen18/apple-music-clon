@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../models/song.dart';
+import 'cover_writer.dart';
 import 'library_service.dart';
 
 /// Datos nuevos de una canción. [cover] reemplaza la portada; [removeCover] la quita.
@@ -62,6 +63,16 @@ class TagEditor {
     return dot > 0 && editableExtensions.contains(path.substring(dot).toLowerCase());
   }
 
+  /// Los WAV no guardan portada: el paquete solo escribe su bloque de texto
+  /// (LIST/INFO). Se decide por el contenido; si no se puede leer, por la extensión.
+  static bool supportsCover(String path) {
+    try {
+      return inspect(File(path)).container != AudioContainer.wav;
+    } on FileSystemException {
+      return !path.toLowerCase().endsWith('.wav');
+    }
+  }
+
   /// Android 11+ solo deja modificar archivos de música ajenos con "acceso a
   /// todos los archivos"; en Android 10 o anterior basta el permiso de almacenamiento.
   static Future<bool> requestWriteAccess() async {
@@ -73,10 +84,7 @@ class TagEditor {
   }
 
   /// Tipo de imagen según sus primeros bytes (PNG o, si no, JPEG).
-  static String imageMime(Uint8List bytes) =>
-      bytes.length > 4 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47
-          ? 'image/png'
-          : 'image/jpeg';
+  static String imageMime(Uint8List bytes) => coverMime(bytes);
 
   /// Guarda [edit] en el archivo de [song] y devuelve la canción con los datos leídos de nuevo.
   static Future<Song> save(Song song, TagEdit edit, {String? tempDir}) async {
@@ -85,16 +93,9 @@ class TagEditor {
   }
 
   /// Versión síncrona de [save] (corre en otro isolate; también la usan las pruebas).
-  ///
-  /// Se edita una copia y se comprueba antes de reemplazar el original: si el
-  /// formato no se puede escribir o algo falla, el archivo queda intacto.
   static Song saveSync(Song song, TagEdit edit, String tempDir) {
-    final original = File(song.path);
-    if (inspect(original).container == AudioContainer.wav) _checkWavText(edit);
-    final ext = song.path.substring(song.path.lastIndexOf('.'));
-    final copy = File('$tempDir/tag_edit_${DateTime.now().microsecondsSinceEpoch}$ext');
-    try {
-      original.copySync(copy.path);
+    if (inspect(File(song.path)).container == AudioContainer.wav) _checkWav(edit);
+    return _editCopy(song, tempDir, (copy) {
       _stripForeignId3(copy); // Por si una versión anterior le agregó un ID3 que no le corresponde.
       ensureTagBlock(copy);
       try {
@@ -119,6 +120,76 @@ class TagEditor {
       if ((check.title ?? '').trim() != edit.title.trim()) {
         throw const TagEditException('Este archivo no tiene etiquetas que la app pueda modificar.');
       }
+    });
+  }
+
+  /// Cambia solo la portada de [song] ([cover] null la quita). A diferencia de
+  /// [save], no pasa por el paquete de etiquetas: letras, comentarios y demás
+  /// datos del archivo quedan como estaban. Se usa para aplicarla a un álbum.
+  static Future<Song> saveCover(Song song, Uint8List? cover, {String? tempDir}) async {
+    final tmp = tempDir ?? (await getTemporaryDirectory()).path;
+    return Isolate.run(() => saveCoverSync(song, cover, tmp));
+  }
+
+  /// Versión síncrona de [saveCover]. La copia se lee de nuevo antes de
+  /// reemplazar el original: debe tener la portada nueva y todo lo demás igual.
+  /// Un ID3 que una versión anterior agregó a un FLAC o M4A no se quita (como
+  /// en [save]): ahí están los datos que muestra la app, y la portada va ahí.
+  static Song saveCoverSync(Song song, Uint8List? cover, String tempDir) {
+    if (inspect(File(song.path)).container == AudioContainer.wav) {
+      throw const TagEditException('Los archivos WAV no guardan portada.');
+    }
+    return _editCopy(song, tempDir, (copy) {
+      ensureTagBlock(copy); // Un MP3 sin etiqueta recibe una vacía donde poner la portada.
+      final before = _unchangedByCover(readMetadata(copy, getImage: false));
+      try {
+        copy.writeAsBytesSync(replaceCover(copy.readAsBytesSync(), cover), flush: true);
+      } on FormatException {
+        throw const TagEditException('Este archivo no permite cambiar la portada.');
+      }
+      final after = readMetadata(copy, getImage: true);
+      final pictures = after.pictures;
+      final saved = cover == null ? pictures.isEmpty : pictures.length == 1 && _sameBytes(pictures.single.bytes, cover);
+      if (!saved || _unchangedByCover(after) != before) {
+        throw const TagEditException('No se pudo guardar la portada en este archivo.');
+      }
+    });
+  }
+
+  /// Datos que cambiar la portada no debe tocar.
+  static Object _unchangedByCover(AudioMetadata m) => (
+        m.title,
+        m.artist,
+        m.album,
+        m.albumArtist,
+        m.year,
+        m.trackNumber,
+        m.trackTotal,
+        m.discNumber,
+        m.totalDisc,
+        m.genres.join('\u0000'),
+        m.lyrics,
+        m.duration,
+      );
+
+  static bool _sameBytes(List<int> a, List<int> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  /// Edita una copia de [song] con [edit], que también la comprueba, y solo
+  /// entonces reemplaza el original: si el formato no se puede escribir o algo
+  /// falla, el archivo queda intacto. Devuelve la canción leída de nuevo.
+  static Song _editCopy(Song song, String tempDir, void Function(File copy) edit) {
+    final original = File(song.path);
+    final ext = song.path.substring(song.path.lastIndexOf('.'));
+    final copy = File('$tempDir/tag_edit_${DateTime.now().microsecondsSinceEpoch}$ext');
+    try {
+      original.copySync(copy.path);
+      edit(copy);
       try {
         copy.copySync(original.path);
       } on FileSystemException {
@@ -132,8 +203,12 @@ class TagEditor {
         .copyWith(addedMs: song.addedMs);
   }
 
-  /// Las etiquetas de WAV solo guardan texto ASCII: sin acentos, ñ ni emojis.
-  static void _checkWavText(TagEdit edit) {
+  /// Las etiquetas de WAV solo guardan texto ASCII (sin acentos, ñ ni emojis) y no tienen portada.
+  static void _checkWav(TagEdit edit) {
+    // Sin este aviso la portada se perdería y aun así se mostraría "Datos guardados".
+    if (edit.cover != null || edit.removeCover) {
+      throw const TagEditException('Los archivos WAV no guardan portada.');
+    }
     final text = [edit.title, edit.artist, edit.album, ...edit.genres].join();
     if (text.codeUnits.any((c) => c > 127)) {
       throw const TagEditException('Los archivos WAV no admiten acentos, ñ ni símbolos especiales en sus datos.');

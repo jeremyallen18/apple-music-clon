@@ -19,16 +19,20 @@ class Artwork extends StatefulWidget {
 }
 
 class _ArtworkState extends State<Artwork> {
-  late Future<Uint8List?> _future;
+  Uint8List? _bytes;
   late final StreamSubscription<String> _changes;
+
+  /// Cuenta las lecturas pedidas: si llega una respuesta vieja (la ruta cambió
+  /// mientras se leía), se descarta.
+  int _request = 0;
 
   @override
   void initState() {
     super.initState();
-    _future = LibraryService.artwork(widget.path);
+    _load(widget.path);
     // La portada se editó: se vuelve a leer del archivo.
     _changes = LibraryService.artworkChanges.listen((path) {
-      if (path == widget.path && mounted) setState(() => _future = LibraryService.artwork(path));
+      if (path == widget.path && mounted) setState(() => _load(path));
     });
   }
 
@@ -41,31 +45,42 @@ class _ArtworkState extends State<Artwork> {
   @override
   void didUpdateWidget(Artwork old) {
     super.didUpdateWidget(old);
-    if (old.path != widget.path) _future = LibraryService.artwork(widget.path);
+    if (old.path != widget.path) _load(widget.path);
+  }
+
+  /// Si la portada ya está en la caché se usa al instante: sin el ícono de
+  /// relleno por un cuadro al abrir una pantalla o volver a una lista.
+  void _load(String path) {
+    final request = ++_request;
+    final cached = LibraryService.cachedArtwork(path);
+    if (cached.found) {
+      _bytes = cached.bytes;
+      return;
+    }
+    _bytes = null;
+    LibraryService.artwork(path).then((bytes) {
+      if (mounted && request == _request && bytes != null) setState(() => _bytes = bytes);
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     // Decodifica la imagen al tamaño en pantalla para ahorrar memoria.
     final cacheSize = (widget.size * MediaQuery.devicePixelRatioOf(context)).round();
+    final bytes = _bytes;
     return ClipRRect(
       borderRadius: BorderRadius.circular(widget.radius),
       child: SizedBox.square(
         dimension: widget.size,
-        child: FutureBuilder<Uint8List?>(
-          future: _future,
-          builder: (context, snap) {
-            final bytes = snap.data;
-            if (bytes == null) return _placeholder();
-            return Image.memory(
-              bytes,
-              fit: BoxFit.cover,
-              cacheWidth: cacheSize,
-              gaplessPlayback: true,
-              errorBuilder: (_, __, ___) => _placeholder(),
-            );
-          },
-        ),
+        child: bytes == null
+            ? _placeholder()
+            : Image.memory(
+                bytes,
+                fit: BoxFit.cover,
+                cacheWidth: cacheSize,
+                gaplessPlayback: true,
+                errorBuilder: (_, __, ___) => _placeholder(),
+              ),
       ),
     );
   }

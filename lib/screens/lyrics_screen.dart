@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
-import '../main.dart';
 
+import '../main.dart';
 import '../models/lyrics.dart';
 import '../models/song.dart';
 import '../services/animation_settings.dart';
@@ -8,15 +8,35 @@ import '../services/lyrics_service.dart';
 import '../services/lyrics_translator.dart';
 import '../services/online_lyrics.dart';
 import '../services/player_controller.dart';
+import '../utils/layout.dart';
+import '../widgets/artwork.dart';
 import '../widgets/current_song_background.dart';
 import '../widgets/karaoke_text.dart';
 import '../widgets/lyrics_search.dart';
+import '../widgets/now_playing_pane.dart';
+import '../widgets/song_actions.dart';
+import '../widgets/transport.dart';
+
+/// Ruta que sube desde abajo, como el reproductor (letra y cola).
+Route<void> slideUpRoute(Widget page) => PageRouteBuilder(
+      transitionDuration: animations.duration(AnimationKind.screens, const Duration(milliseconds: 320)),
+      reverseTransitionDuration: animations.duration(AnimationKind.screens, const Duration(milliseconds: 240)),
+      pageBuilder: (_, __, ___) => page,
+      transitionsBuilder: (_, animation, __, child) => SlideTransition(
+        position: Tween(begin: const Offset(0, 1), end: Offset.zero).animate(
+          CurvedAnimation(parent: animation, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic),
+        ),
+        child: child,
+      ),
+    );
 
 /// Letra de la canción actual. Si está sincronizada, resalta la línea que suena,
 /// se desplaza sola y al tocar una línea salta a ese momento.
 /// Si no hay letra, la busca en internet y deja importarla.
 class LyricsScreen extends StatefulWidget {
   const LyricsScreen({super.key});
+
+  static Route<void> route() => slideUpRoute(const LyricsScreen());
 
   @override
   State<LyricsScreen> createState() => _LyricsScreenState();
@@ -28,11 +48,7 @@ class _LyricsScreenState extends State<LyricsScreen> {
   void _reload(Song song, {String? message}) {
     LyricsService.forget(song.path);
     setState(() => _version++);
-    if (message != null) {
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(content: Text(message), duration: const Duration(seconds: 2)));
-    }
+    if (message != null) showToast(ScaffoldMessenger.of(context), message);
   }
 
   Future<void> _searchOther(Song song) async {
@@ -48,100 +64,176 @@ class _LyricsScreenState extends State<LyricsScreen> {
   @override
   Widget build(BuildContext context) {
     return AlwaysDark(
-        child: Scaffold(
-      body: CurrentSongBackground(
-        child: SafeArea(
-          child: ListenableBuilder(
-            listenable: Listenable.merge([player, animations, lyricsTranslator]),
-            builder: (context, _) {
-              final song = player.current;
-              return FutureBuilder<Lyrics?>(
-                key: ValueKey('${song?.path}#$_version'),
-                future: song == null ? Future.value() : LyricsService.load(song.path),
-                builder: (context, snap) {
-                  final lyrics = snap.data;
-                  final loaded = snap.connectionState == ConnectionState.done;
-                  return Column(
-                    children: [
-                      _header(context, song, lyrics),
-                      Expanded(
-                        child: AnimatedSwitcher(
-                          duration: animations.duration(AnimationKind.lyrics, const Duration(milliseconds: 300)),
-                          child: song == null
-                              ? const Center(child: Text('Nada en reproducción'))
-                              : !loaded
-                                  ? const Center(child: CircularProgressIndicator())
-                                  : lyrics == null
-                                      ? LyricsSearchPanel(
-                                          key: ValueKey('search${song.path}'),
-                                          song: song,
-                                          header: const _NoLyricsHeader(),
-                                          onImported: () => _reload(song, message: 'Letra importada'),
-                                        )
-                                      : _TranslatedLyrics(
-                                          key: ValueKey('${song.path}#$_version'),
-                                          song: song,
-                                          lyrics: lyrics,
-                                        ),
-                        ),
-                      ),
-                    ],
-                  );
-                },
-              );
-            },
+      child: Scaffold(
+        body: CurrentSongBackground(
+          child: SafeArea(
+            child: ListenableBuilder(
+              listenable: Listenable.merge([player, animations, lyricsTranslator]),
+              builder: (context, _) {
+                final song = player.current;
+                return FutureBuilder<Lyrics?>(
+                  key: ValueKey('${song?.path}#$_version'),
+                  future: song == null ? Future.value() : LyricsService.load(song.path),
+                  builder: (context, snap) {
+                    final lyrics = snap.data;
+                    final loaded = snap.connectionState == ConnectionState.done;
+                    final body = AnimatedSwitcher(
+                      duration: animations.duration(AnimationKind.lyrics, const Duration(milliseconds: 300)),
+                      child: song == null
+                          ? const Center(child: Text('Nada en reproducción'))
+                          : !loaded
+                              ? const Center(child: CircularProgressIndicator(color: Colors.white70))
+                              : lyrics == null
+                                  ? LyricsSearchPanel(
+                                      key: ValueKey('search${song.path}'),
+                                      song: song,
+                                      header: const _NoLyricsHeader(),
+                                      onImported: () => _reload(song, message: 'Letra importada'),
+                                    )
+                                  : _EdgeFade(
+                                      child: _TranslatedLyrics(
+                                        key: ValueKey('${song.path}#$_version'),
+                                        song: song,
+                                        lyrics: lyrics,
+                                      ),
+                                    ),
+                    );
+                    // En horizontal: portada y controles a la izquierda, letra a la derecha.
+                    if (song != null && context.isLandscape) {
+                      return Row(
+                        children: [
+                          SizedBox(
+                            width: context.sidePaneWidth,
+                            child: NowPlayingPane(header: _header(context, song, lyrics, compact: true), song: song),
+                          ),
+                          Expanded(child: body),
+                        ],
+                      );
+                    }
+                    return Column(
+                      children: [
+                        _header(context, song, lyrics),
+                        Expanded(child: body),
+                        if (song != null) ...[
+                          const SeekBar(horizontalPadding: 24),
+                          const TransportControls(),
+                          const SizedBox(height: 4),
+                        ],
+                      ],
+                    );
+                  },
+                );
+              },
+            ),
           ),
         ),
       ),
-    ));
+    );
   }
 
-  Widget _header(BuildContext context, Song? song, Lyrics? lyrics) {
+  /// Cerrar, la canción y los menús de la letra. Con [compact] (en horizontal)
+  /// no lleva la portada ni el título: ya se ven más abajo, en la misma columna.
+  Widget _header(BuildContext context, Song? song, Lyrics? lyrics, {bool compact = false}) {
     final imported = lyrics?.source == OnlineLyrics.source;
-    return ListTile(
-      leading: IconButton(
-        tooltip: 'Cerrar',
-        icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 32),
-        onPressed: () => Navigator.of(context).pop(),
-      ),
-      title: Text(song?.title ?? '',
-          maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.bold)),
-      subtitle: Text(song?.artist ?? '', maxLines: 1, overflow: TextOverflow.ellipsis),
-      trailing: song == null || lyrics == null
-          ? null
-          : Row(mainAxisSize: MainAxisSize.min, children: [
-              PopupMenuButton<LyricsLanguage>(
-                tooltip: 'Idioma de la letra',
-                initialValue: lyricsTranslator.language,
-                icon: Icon(Icons.translate_rounded,
-                    color: lyricsTranslator.showTranslation ? Colors.white : Colors.white60),
-                onSelected: lyricsTranslator.setLanguage,
-                itemBuilder: (_) => [
-                  for (final l in LyricsLanguage.values)
-                    CheckedPopupMenuItem(
-                      value: l,
-                      checked: l == lyricsTranslator.language,
-                      child: Text(l.longLabel),
-                    ),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 4, 4, 4),
+      child: Row(
+        children: [
+          IconButton(
+            tooltip: 'Cerrar',
+            iconSize: 32,
+            color: Colors.white70,
+            icon: const Icon(Icons.keyboard_arrow_down_rounded),
+            onPressed: () => Navigator.of(context).pop(),
+          ),
+          if (compact)
+            const Spacer()
+          else ...[
+            if (song != null) ...[
+              Artwork(path: song.path, size: 44, radius: 6),
+              const SizedBox(width: 12),
+            ],
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(song?.title ?? '',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                  Text(song?.artist ?? '',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 14, color: Colors.white60)),
                 ],
               ),
-              PopupMenuButton<String>(
+            ),
+          ],
+          if (song != null && lyrics != null) ...[
+            PopupMenuButton<LyricsLanguage>(
+              tooltip: 'Idioma de la letra',
+              initialValue: lyricsTranslator.language,
+              icon: Icon(Icons.translate_rounded,
+                  color: lyricsTranslator.showTranslation ? Colors.white : Colors.white60),
+              onSelected: lyricsTranslator.setLanguage,
+              itemBuilder: (_) => [
+                for (final l in LyricsLanguage.values)
+                  CheckedPopupMenuItem(
+                    value: l,
+                    checked: l == lyricsTranslator.language,
+                    child: Text(l.longLabel),
+                  ),
+              ],
+            ),
+            PopupMenuButton<String>(
               tooltip: 'Opciones de letra',
-              icon: const Icon(Icons.more_vert_rounded),
+              icon: const Icon(Icons.more_horiz_rounded, color: Colors.white70),
               onSelected: (v) => v == 'search' ? _searchOther(song) : _removeImported(song),
               itemBuilder: (_) => [
                 const PopupMenuItem(
                   value: 'search',
-                  child: ListTile(leading: Icon(Icons.travel_explore_rounded), title: Text('Buscar otra letra')),
+                  child: Row(children: [
+                    Icon(Icons.travel_explore_rounded, size: 22),
+                    SizedBox(width: 14),
+                    Text('Buscar otra letra'),
+                  ]),
                 ),
                 if (imported)
                   const PopupMenuItem(
                     value: 'remove',
-                    child: ListTile(leading: Icon(Icons.delete_outline_rounded), title: Text('Quitar letra importada')),
+                    child: Row(children: [
+                      Icon(Icons.delete_outline_rounded, size: 22),
+                      SizedBox(width: 14),
+                      Text('Quitar letra importada'),
+                    ]),
                   ),
               ],
             ),
-            ]),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Desvanece la letra en los bordes de arriba y abajo.
+class _EdgeFade extends StatelessWidget {
+  const _EdgeFade({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return ShaderMask(
+      blendMode: BlendMode.dstIn,
+      shaderCallback: (rect) => const LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [Colors.transparent, Colors.white, Colors.white, Colors.transparent],
+        stops: [0, 0.07, 0.88, 1],
+      ).createShader(rect),
+      child: child,
     );
   }
 }
@@ -155,9 +247,9 @@ class _NoLyricsHeader extends StatelessWidget {
         child: Column(
           children: [
             Icon(Icons.lyrics_outlined, size: 48, color: Colors.white38),
-            SizedBox(height: 8),
-            Text('Esta canción no tiene letra', style: TextStyle(fontSize: 18)),
-            SizedBox(height: 4),
+            SizedBox(height: 10),
+            Text('Esta canción no tiene letra', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+            SizedBox(height: 6),
             Text(
               'Elige una de internet, o coloca un archivo .lrc con el mismo nombre junto a la canción.',
               textAlign: TextAlign.center,
@@ -223,17 +315,22 @@ class _TranslationBanner extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(24, 0, 12, 4),
         child: Row(children: [
           if (loading)
-            const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
+            const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white70))
           else
             Icon(icon, size: 18, color: Colors.white70),
           const SizedBox(width: 10),
           Expanded(child: Text(text, style: const TextStyle(color: Colors.white70, fontSize: 13))),
-          if (onRetry != null) TextButton(onPressed: onRetry, child: const Text('Reintentar')),
+          if (onRetry != null)
+            TextButton(
+              onPressed: onRetry,
+              style: TextButton.styleFrom(foregroundColor: Colors.white),
+              child: const Text('Reintentar'),
+            ),
         ]),
       );
 }
 
-const _translationStyle = TextStyle(fontSize: 17, height: 1.3, fontWeight: FontWeight.w600);
+const _translationStyle = TextStyle(fontSize: 18, height: 1.3, fontWeight: FontWeight.w600);
 
 class _PlainLyrics extends StatelessWidget {
   const _PlainLyrics({required this.lyrics, this.translation, this.spanishOnly = false});
@@ -247,20 +344,21 @@ class _PlainLyrics extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = translation;
+    const lineStyle = TextStyle(fontSize: 22, height: 1.5, fontWeight: FontWeight.w600);
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(24, 16, 24, 48),
+      padding: const EdgeInsets.fromLTRB(24, 32, 24, 64),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (t == null)
-            Text(lyrics.plain!, style: const TextStyle(fontSize: 20, height: 1.6))
+            Text(lyrics.plain!, style: lineStyle)
           else
             for (final (i, line) in lyrics.plain!.split('\n').indexed)
               Padding(
                 padding: const EdgeInsets.only(bottom: 10),
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Text(spanishOnly && i < t.length && t[i].isNotEmpty ? t[i] : line,
-                      style: const TextStyle(fontSize: 20, height: 1.4)),
+                      style: lineStyle.copyWith(height: 1.35)),
                   if (!spanishOnly && i < t.length && t[i].isNotEmpty && t[i] != line.trim())
                     Text(t[i], style: _translationStyle.copyWith(color: Colors.white60)),
                 ]),
@@ -314,7 +412,7 @@ class _SyncedLyricsState extends State<_SyncedLyrics> {
     final target = _keys[i < 0 ? 0 : i].currentContext;
     if (target != null) {
       Scrollable.ensureVisible(target,
-          alignment: 0.35,
+          alignment: 0.32,
           duration:
               first ? Duration.zero : animations.duration(AnimationKind.lyrics, const Duration(milliseconds: 500)),
           curve: Curves.easeOutCubic);
@@ -326,7 +424,13 @@ class _SyncedLyricsState extends State<_SyncedLyrics> {
     final lines = widget.lyrics.lines;
     final t = widget.translation;
     final duration = animations.duration(AnimationKind.lyrics, const Duration(milliseconds: 350));
-    const lineStyle = TextStyle(fontSize: 26, height: 1.3, fontWeight: FontWeight.bold);
+    // AnimatedDefaultTextStyle reemplaza el estilo heredado: se parte del tema
+    // para conservar su fuente.
+    final base = DefaultTextStyle.of(context).style;
+    final lineStyle = base.merge(
+      const TextStyle(fontSize: 28, height: 1.25, fontWeight: FontWeight.w800, letterSpacing: -0.4),
+    );
+    final translationStyle = base.merge(_translationStyle);
     return NotificationListener<UserScrollNotification>(
       onNotification: (_) {
         _userScrolledAt = DateTime.now();
@@ -335,21 +439,21 @@ class _SyncedLyricsState extends State<_SyncedLyrics> {
       // Column en lugar de ListView: todas las líneas existen, así ensureVisible
       // puede llegar a cualquiera. Una letra tiene a lo sumo unos cientos de líneas.
       child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(24, 120, 24, 240),
+        padding: const EdgeInsets.fromLTRB(16, 120, 16, 240),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             for (var i = 0; i < lines.length; i++)
               InkWell(
                 key: _keys[i],
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(12),
                 onTap: () {
                   _userScrolledAt = DateTime(0);
                   player.seek(lines[i].time);
                   if (!player.isPlaying) player.play();
                 },
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 8),
                   // La línea que suena crece un poco y se ilumina como karaoke;
                   // las lejanas se atenúan más.
                   child: AnimatedScale(
@@ -386,7 +490,7 @@ class _SyncedLyricsState extends State<_SyncedLyrics> {
                             padding: const EdgeInsets.only(top: 2),
                             child: AnimatedDefaultTextStyle(
                               duration: duration,
-                              style: _translationStyle.copyWith(
+                              style: translationStyle.copyWith(
                                 color: i == _current ? Colors.white70 : _colorFor(i).withValues(alpha: 0.3),
                               ),
                               child: Text(t[i]),
@@ -398,7 +502,7 @@ class _SyncedLyricsState extends State<_SyncedLyrics> {
                 ),
               ),
             const SizedBox(height: 24),
-            _Source(widget.lyrics.source),
+            Padding(padding: const EdgeInsets.symmetric(horizontal: 8), child: _Source(widget.lyrics.source)),
           ],
         ),
       ),
@@ -414,7 +518,7 @@ class _SyncedLyricsState extends State<_SyncedLyrics> {
 
   Color _colorFor(int i) {
     if (i == _current) return Colors.white;
-    if (i < _current) return Colors.white38;
+    if (i < _current) return Colors.white30;
     final distance = i - _current;
     return distance <= 2 ? Colors.white60 : Colors.white38;
   }

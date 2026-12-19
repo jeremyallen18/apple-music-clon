@@ -7,13 +7,15 @@
          "acceso a todos los archivos"; Android 10 o anterior, el permiso de escritura. -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29"/>
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage"/>
-    <!-- Reproducción en segundo plano con notificación (audio_service) -->
+    <!-- Reproducción en segundo plano con notificación (audio_service).
+         Android 13+ bloquea las notificaciones si no se declara este permiso. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <!-- Buscar datos y portadas en internet al editar una canción -->
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
-    <application android:label="Reproductor" android:name="${applicationName}" android:icon="@mipmap/ic_launcher"
+    <application android:label="Música" android:name="${applicationName}" android:icon="@mipmap/ic_launcher"
         android:appCategory="audio" android:requestLegacyExternalStorage="true"
         android:enableOnBackInvokedCallback="true">
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop" android:theme="@style/LaunchTheme" android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode" android:hardwareAccelerated="true" android:windowSoftInputMode="adjustResize">
@@ -22,7 +24,7 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
-            <!-- "Ok Google, pon ... en Reproductor" -->
+            <!-- "Ok Google, pon ... en Música" -->
             <intent-filter>
                 <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH"/>
                 <category android:name="android.intent.category.DEFAULT"/>
