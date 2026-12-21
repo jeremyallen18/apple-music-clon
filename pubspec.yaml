@@ -1,5 +1,5 @@
 name: musicplayer
-description: "Reproductor de archivos de audio locales para Android."
+description: "Reproductor de música para Android: biblioteca de YouTube y archivos locales."
 publish_to: 'none'
 
 version: 1.0.0+1
@@ -20,6 +20,8 @@ dependencies:
   just_audio: ^0.10.6
   http: ^1.7.0
   image: ^4.13.1
+  google_sign_in: ^7.2.0
+  youtube_player_iframe: ^6.0.4
 
 dev_dependencies:
   flutter_test:

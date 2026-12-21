@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'screens/home_shell.dart';
+import 'screens/authentication/login_screen.dart';
+import 'screens/youtube/app_shell.dart';
+import 'services/app_services.dart';
+import 'services/authentication/auth_service.dart';
 import 'services/animation_settings.dart';
 import 'services/artwork_colors.dart';
 import 'services/library_service.dart';
@@ -30,6 +33,11 @@ Future<void> main() async {
     playlists.load(),
     playStats.load(),
   ]);
+  // YouTube: la sesión se recupera en segundo plano mientras se abre la app.
+  // Al empezar un video se pausa la música del dispositivo.
+  installDefaultYouTubeServices(pauseDeviceAudio: () {
+    if (player.isPlaying) player.pause();
+  });
   runApp(const MusicPlayerApp());
 }
 
@@ -85,8 +93,26 @@ class MusicPlayerApp extends StatelessWidget {
           value: systemBarsFor(Theme.of(context).brightness),
           child: child!,
         ),
-        home: const HomeShell(),
+        home: const AppRoot(),
       ),
+    );
+  }
+}
+
+/// Elige la primera pantalla según la sesión de Google: la app de YouTube con
+/// la cuenta conectada, o la pantalla para conectarla (desde la que también se
+/// llega a la música del dispositivo).
+class AppRoot extends StatelessWidget {
+  const AppRoot({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: auth,
+      builder: (context, _) => switch (auth.status) {
+        AuthStatus.signedIn => const AppShell(),
+        _ => LoginScreen(auth: auth),
+      },
     );
   }
 }

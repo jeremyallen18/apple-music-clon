@@ -49,3 +49,11 @@ app.*.map.json
 
 # APK listos para distribuir
 /dist/
+
+# Credenciales y configuración local (nunca al repositorio)
+/config/google.json
+*.env
+.env*
+client_secret*.json
+google-services.json
+GoogleService-Info.plist

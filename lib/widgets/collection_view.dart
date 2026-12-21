@@ -19,11 +19,16 @@ class CollectionScaffold extends StatefulWidget {
     required this.slivers,
     this.actions = const [],
     this.revealOffset = 240,
+    this.bottomBar = const MiniPlayer(standalone: true),
   });
 
   final String title;
   final List<Widget> slivers;
   final List<Widget> actions;
+
+  /// Barra al pie: el mini reproductor de la música del dispositivo, o la
+  /// barra del reproductor de YouTube en las pantallas de YouTube.
+  final Widget bottomBar;
 
   /// Desplazamiento a partir del cual el título aparece en la barra superior
   /// (cuando el título de la cabecera ya pasó por debajo).
@@ -101,7 +106,7 @@ class _CollectionScaffoldState extends State<CollectionScaffold> {
           ),
         );
       }),
-      bottomNavigationBar: const MiniPlayer(standalone: true),
+      bottomNavigationBar: widget.bottomBar,
     );
   }
 }
