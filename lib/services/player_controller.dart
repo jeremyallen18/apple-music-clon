@@ -130,7 +130,7 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
 
   @override
   void notifyListeners() {
-    nowPlaying.value = (path: current?.path, playing: _playing);
+    nowPlaying.value = (path: current?.path, playing: isPlaying);
     super.notifyListeners();
   }
 
@@ -141,16 +141,26 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
   List<QueueEntry> _original = [];
   int _index = -1;
 
+  /// Lo que se pidió: música sonando o en pausa. No copia lo que hacen los
+  /// reproductores por dentro, que se detienen un instante al cargar una canción,
+  /// al mezclar dos o al saltar un archivo dañado. El servicio sale de primer
+  /// plano en cuanto se avisa una pausa y, con la app en segundo plano, Android ya
+  /// no lo deja volver (12+). Sin él, Android 17 puede silenciar la música, y
+  /// cualquier versión cierra la app, aunque esté sonando, si necesita memoria.
   bool _playing = false;
+
+  /// Otra app tiene el audio un momento (una llamada, una nota de voz, un estado
+  /// de WhatsApp): la música espera callada y sigue sola cuando se lo devuelven.
+  /// Mientras tanto a Android no se le avisa una pausa, por lo mismo de arriba.
+  Timer? _interruption;
+
+  /// Si la interrupción dura más, la música queda en pausa y no vuelve sola.
+  static const _maxInterruption = Duration(minutes: 30);
 
   /// El reproductor activo llegó al final y ya se decidió qué sigue.
   bool _completed = false;
-
-  /// La canción terminó y ya se está cargando la que sigue (o se repite).
-  bool _advancing = false;
   bool _shuffle = false;
   LoopMode _loop = LoopMode.off;
-  bool _pausedByInterruption = false;
 
   /// Baja el volumen mientras otra app habla (navegación, avisos).
   double _duck = 1;
@@ -176,7 +186,7 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
 
   QueueEntry? get currentEntry => _index < 0 ? null : _items[_index];
   Song? get current => currentEntry?.song;
-  bool get isPlaying => _playing;
+  bool get isPlaying => _playing && _interruption == null;
   bool get shuffle => _shuffle;
   LoopMode get loop => _loop;
   double get speed => _speed;
@@ -193,49 +203,38 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
 
   bool get hasNext => _index >= 0 && (_index < _items.length - 1 || _loop == LoopMode.all);
 
-  /// Al terminar la canción actual, [_onComplete] empieza otra (o la repite).
-  bool get _continuesAfterEnd => !_stopAfterCurrent && (_loop == LoopMode.one || hasNext);
-
   /// Las canciones que siguen a la actual.
   List<QueueEntry> get upNext => _index < 0 ? const [] : _items.sublist(_index + 1);
 
   // ---------- Eventos del reproductor activo ----------
 
   void _onPlayerState(PlayerState s) {
-    final ended = s.processingState == ProcessingState.completed;
-    // "En play" pero detenido solo pasa tras un error: el archivo no se pudo
-    // abrir o se dañó a mitad de la canción.
-    final failed = s.playing && s.processingState == ProcessingState.idle;
-    if (ended && !_completed) {
+    if (s.processingState == ProcessingState.completed && !_completed) {
       _completed = true;
-      _advancing = _continuesAfterEnd;
       _onComplete();
-    } else if (failed) {
-      _advancing = _skipsUnplayable;
-      // Si el error llegó al cargar, ya lo atiende [_playCurrent].
-      if (_loadingDepth == 0) unawaited(_skipUnplayable());
-    } else if (!ended) {
-      _advancing = false;
+    } else if (s.playing && s.processingState == ProcessingState.idle && _loadingDepth == 0) {
+      // "En play" pero detenido solo pasa tras un error: el archivo se dañó a
+      // mitad de la canción. (Si no se pudo abrir, lo atiende [_playCurrent].)
+      unawaited(_skipUnplayable());
     }
-    // Entre una canción y la siguiente no se avisa una pausa: con la pantalla
-    // apagada (lo normal con audífonos Bluetooth), Android sacaría el servicio
-    // de primer plano y soltaría el wake lock, y desde segundo plano ya no deja
-    // volver a ponerlo (Android 12+). La siguiente canción quedaría sin sonido.
-    final playing = s.playing && (!(ended || failed) || _advancing);
     if (_pendingSeek != null &&
         (s.processingState == ProcessingState.ready || s.processingState == ProcessingState.buffering)) {
       final to = _pendingSeek!;
       _pendingSeek = null;
       unawaited(_deck.player.seek(to));
     }
-    final changed = playing != _playing;
-    if (changed) {
-      _playing = playing;
-      if (!playing) _savePosition();
-    }
     _broadcastState();
-    // Cargando, en búfer, listo…: la interfaz solo depende de si suena o no.
-    if (changed) notifyListeners();
+  }
+
+  /// Cambia entre sonando y en pausa, y lo avisa a Android y a la interfaz.
+  void _setPlaying(bool value) {
+    if (value == _playing && _interruption == null) return;
+    _interruption?.cancel();
+    _interruption = null;
+    _playing = value;
+    if (!value) _savePosition();
+    _broadcastState();
+    notifyListeners();
   }
 
   void _onDuration(Duration d) {
@@ -260,25 +259,41 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     // Al desconectar audífonos o Bluetooth, pausar.
     session.becomingNoisyEventStream.listen((_) => pause());
 
-    session.interruptionEventStream.listen((event) {
-      if (event.begin) {
-        if (event.type == AudioInterruptionType.duck) {
-          _duck = 0.3;
-          _applyVolumes();
-        } else if (isPlaying) {
-          _pausedByInterruption = true;
-          pause();
-        }
-      } else {
-        _duck = 1;
-        _applyVolumes();
-        if (event.type != AudioInterruptionType.unknown && _pausedByInterruption) play();
-        _pausedByInterruption = false;
-      }
-    });
+    session.interruptionEventStream.listen(onInterruption);
   }
 
-  Future<bool> _activateSession() async => await _session?.setActive(true) ?? true;
+  /// Otra app pide el audio o lo devuelve.
+  @visibleForTesting
+  void onInterruption(AudioInterruptionEvent event) {
+    if (!event.begin) {
+      _duck = 1;
+      _applyVolumes();
+      if (_interruption != null) play();
+    } else if (event.type == AudioInterruptionType.duck) {
+      _duck = 0.3;
+      _applyVolumes();
+    } else if (event.type == AudioInterruptionType.unknown) {
+      // Se lo quedó (un video, otra música): es una pausa de verdad.
+      pause();
+    } else if (isPlaying) {
+      _finishFade();
+      _interruption = Timer(_maxInterruption, pause);
+      _savePosition();
+      _deck.player.pause();
+      _broadcastState();
+      notifyListeners();
+    }
+  }
+
+  /// Pide el audio a Android; lo niega, por ejemplo, durante una llamada.
+  Future<bool> _activateSession() async {
+    final session = _session;
+    if (session == null || await session.setActive(true)) return true;
+    // El paquete guarda la petición negada y daría por buena la siguiente: la
+    // música sonaría encima de la llamada y no se enteraría de otras apps.
+    await session.setActive(false);
+    return false;
+  }
 
   void _applyVolumes() {
     for (final d in _decks) {
@@ -308,14 +323,17 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
 
   @override
   Future<void> play() async {
-    // Si una interrupción la había pausado, ya no se reanuda sola más tarde.
-    _pausedByInterruption = false;
     // Botón de play del auto o de los audífonos con la app cerrada.
     if (current == null) await prepare();
     if (current == null) return;
     final state = _deck.player.processingState;
     if (state == ProcessingState.ready || state == ProcessingState.buffering) {
-      if (await _activateSession()) unawaited(_deck.player.play());
+      _setPlaying(true);
+      if (!await _activateSession()) {
+        await pause(); // Por ejemplo, durante una llamada.
+      } else if (isPlaying) {
+        unawaited(_deck.player.play());
+      }
     } else {
       await _playCurrent();
     }
@@ -330,12 +348,15 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
   @override
   Future<void> pause() async {
     _finishFade();
+    _setPlaying(false);
     await _deck.player.pause();
   }
 
   @override
   Future<void> stop() async {
     _finishFade();
+    _interruption?.cancel();
+    _interruption = null;
     // Se guarda la sesión antes de vaciar la cola, y se vacía antes de detener
     // los reproductores (que avisan el minuto 0): al volver a abrir la app se
     // reanuda donde estaba, aunque se haya cerrado desde Recientes.
@@ -344,12 +365,12 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     _original = [];
     _index = -1;
     _pendingSeek = null;
+    _playing = false;
     for (final d in _decks) {
       await d.player.stop();
     }
     cancelSleepTimer(notify: false);
     await _session?.setActive(false);
-    _playing = false;
     position.value = Duration.zero;
     mediaItem.add(null);
     notifyListeners();
@@ -499,7 +520,7 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
   /// No se usa con "repetir una", con el temporizador de "al terminar la
   /// canción" ni en canciones demasiado cortas.
   void _maybeStartCrossfade(Duration p) {
-    if (_crossfade == Duration.zero || _fadingOut != null || !_playing) return;
+    if (_crossfade == Duration.zero || _fadingOut != null || !isPlaying) return;
     if (_stopAfterCurrent || _loop == LoopMode.one || !hasNext) return;
     final total = duration.value;
     if (total < _crossfade * 3) return;
@@ -513,7 +534,8 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     _active = 1 - _active;
     final to = _deck;
     _index = _index < _items.length - 1 ? _index + 1 : 0;
-    final song = current!;
+    final entry = currentEntry!;
+    final song = entry.song;
     _countedEntryId = null;
     _completed = false;
     _pendingSeek = null;
@@ -526,17 +548,19 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     _applyVolumes();
     try {
       await _setSource(to.player, song.path);
+    } on PlayerInterruptedException {
+      return; // Se pidió otra canción mientras esta cargaba.
     } catch (e) {
       debugPrint('No se pudo preparar la transición a ${song.path}: $e');
-      if (identical(_fadingOut, from)) {
-        _finishFade();
-        await _playCurrent(); // Sin transición: corta y prueba de nuevo.
-      }
+      // Sin transición: corta y prueba de nuevo.
+      if (isPlaying && identical(currentEntry, entry)) await _playCurrent();
       return;
     }
-    // Se canceló mientras cargaba (pausa, salto, etc.).
-    if (!identical(_fadingOut, from)) return;
+    // Mientras cargaba se pausó o se pasó a otra canción.
+    if (!isPlaying || !identical(currentEntry, entry)) return;
     unawaited(to.player.play());
+    // Se canceló solo la transición (al adelantar la canción): suena sin ella.
+    if (!identical(_fadingOut, from)) return;
     final start = DateTime.now();
     final length = _crossfade.inMilliseconds / _speed;
     _fadeTimer = Timer.periodic(const Duration(milliseconds: 50), (_) {
@@ -662,14 +686,13 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
   Future<T> withFileReleased<T>(String path, Future<T> Function() write) async {
     if (current?.path != path) return write();
     _finishFade();
-    final wasPlaying = isPlaying;
     final at = position.value;
     await _deck.player.stop();
     try {
       return await write();
     } finally {
       await _prepare(current!, at);
-      if (wasPlaying) await play();
+      if (isPlaying) await play();
     }
   }
 
@@ -740,20 +763,22 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     position.value = Duration.zero;
     duration.value = song.duration ?? Duration.zero;
     _publishMediaItem(song);
+    _setPlaying(true);
     _queueChanged();
     if (!await _activateSession()) {
-      await _deck.player.pause(); // Por ejemplo, durante una llamada.
+      await pause(); // Por ejemplo, durante una llamada.
       return;
     }
     try {
       await _setSource(_deck.player, song.path);
       _failedInARow = 0;
-      unawaited(_deck.player.play());
+      // Pudo pausarse, o llegar una llamada, mientras cargaba.
+      if (isPlaying) unawaited(_deck.player.play());
     } on PlayerInterruptedException {
       // Se pidió otra canción mientras esta cargaba.
     } catch (e) {
       debugPrint('No se pudo reproducir ${song.path}: $e');
-      await _skipUnplayable();
+      if (isPlaying) await _skipUnplayable();
     }
   }
 
@@ -766,18 +791,15 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
   /// Salto pedido mientras la canción cargaba; se hace cuando esté lista.
   Duration? _pendingSeek;
 
-  /// Si [_skipUnplayable] pasará a otra canción (y no quedará en pausa).
-  bool get _skipsUnplayable => hasNext && _failedInARow + 1 < _items.length;
-
   /// Archivo borrado o dañado: se salta. Si fallan todas, queda en pausa; sin
   /// esto seguiría "en play" sin sonido y sin pasar a la siguiente.
   Future<void> _skipUnplayable() async {
-    if (_skipsUnplayable) {
+    if (hasNext && _failedInARow + 1 < _items.length) {
       _failedInARow++;
       await skipToNext();
     } else {
       _failedInARow = 0;
-      await _deck.player.pause();
+      await pause();
     }
   }
 
@@ -798,6 +820,7 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     if (_stopAfterCurrent) {
       // Temporizador "al terminar la canción": se detiene y deja lista la siguiente.
       _stopAfterCurrent = false;
+      _setPlaying(false);
       if (_loop != LoopMode.one && hasNext) {
         _index = _index < _items.length - 1 ? _index + 1 : 0;
       }
@@ -809,12 +832,12 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
       _countedEntryId = null;
       _completed = false;
       await _deck.player.seek(Duration.zero);
-      unawaited(_deck.player.play());
+      if (isPlaying) unawaited(_deck.player.play());
     } else if (hasNext) {
       await skipToNext();
     } else {
       // Fin de la cola: queda en pausa al inicio de la última canción.
-      await _deck.player.pause();
+      await pause();
       await _deck.player.seek(Duration.zero);
       _completed = false;
       position.value = Duration.zero;
@@ -1079,7 +1102,7 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
     playbackState.add(PlaybackState(
       controls: [
         MediaControl.skipToPrevious,
-        isPlaying ? MediaControl.pause : MediaControl.play,
+        _playing ? MediaControl.pause : MediaControl.play,
         MediaControl.skipToNext,
         MediaControl.stop,
       ],
@@ -1094,8 +1117,9 @@ class PlayerController extends BaseAudioHandler with ChangeNotifier {
       },
       androidCompactActionIndices: const [0, 1, 2],
       processingState: current == null ? AudioProcessingState.idle : AudioProcessingState.ready,
-      playing: isPlaying,
-      speed: _speed,
+      playing: _playing,
+      // En una interrupción, la barra de progreso de Android se queda quieta.
+      speed: _interruption == null ? _speed : 0,
       updatePosition: position.value,
       queueIndex: _index < 0 ? null : _index,
       shuffleMode: _shuffle ? AudioServiceShuffleMode.all : AudioServiceShuffleMode.none,
