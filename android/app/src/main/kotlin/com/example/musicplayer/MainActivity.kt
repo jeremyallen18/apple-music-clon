@@ -2,7 +2,9 @@ package com.example.musicplayer
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.audiofx.AudioEffect
+import android.net.Uri
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -10,6 +12,8 @@ import io.flutter.plugin.common.MethodChannel
 // Comparte el motor de Flutter con el servicio de audio en segundo plano.
 class MainActivity : AudioServiceActivity() {
     private var channel: MethodChannel? = null
+    private var browserChannel: MethodChannel? = null
+    private var externalMedia: ExternalMediaBridge? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -47,11 +51,61 @@ class MainActivity : AudioServiceActivity() {
                 }
             }
         }
+        externalMedia = ExternalMediaBridge(this, flutterEngine.dartExecutor.binaryMessenger)
+        // Abrir un enlace en un navegador aunque haya una app que lo reclame
+        // (music.youtube.com lo abre la app de YouTube Music si está instalada).
+        browserChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "musicplayer/browser").apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "hasBrave" -> result.success(isInstalled(BRAVE))
+                    "open" -> {
+                        val url = call.argument<String>("url")
+                        result.success(if (url == null) null else openInBrowser(url))
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
+    }
+
+    /** Abre [url] en Brave, o en el navegador predeterminado. Devuelve el paquete usado, o null. */
+    private fun openInBrowser(url: String): String? {
+        val pkg = if (isInstalled(BRAVE)) BRAVE else defaultBrowser() ?: return null
+        return try {
+            startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                    .addCategory(Intent.CATEGORY_BROWSABLE)
+                    .setPackage(pkg)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            pkg
+        } catch (e: ActivityNotFoundException) {
+            null
+        }
+    }
+
+    // Un dominio que ninguna app reclama: lo abre el navegador predeterminado.
+    // Si no hay uno elegido, responde el selector del sistema ("android").
+    private fun defaultBrowser(): String? =
+        packageManager.resolveActivity(
+            Intent(Intent.ACTION_VIEW, Uri.parse("https://www.example.com")).addCategory(Intent.CATEGORY_BROWSABLE),
+            PackageManager.MATCH_DEFAULT_ONLY
+        )?.activityInfo?.packageName?.takeIf { it != "android" }
+
+    private fun isInstalled(pkg: String): Boolean = try {
+        packageManager.getPackageInfo(pkg, 0)
+        true
+    } catch (e: PackageManager.NameNotFoundException) {
+        false
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         channel?.setMethodCallHandler(null)
         channel = null
+        browserChannel?.setMethodCallHandler(null)
+        browserChannel = null
+        externalMedia?.dispose()
+        externalMedia = null
         super.cleanUpFlutterEngine(flutterEngine)
     }
 
@@ -63,4 +117,8 @@ class MainActivity : AudioServiceActivity() {
 
     private fun panelIntent(session: Int) =
         sessionIntent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL, session)
+
+    private companion object {
+        const val BRAVE = "com.brave.browser"
+    }
 }

@@ -73,7 +73,9 @@ class AuthService extends ChangeNotifier implements AccessTokenProvider {
       }
       final token = await _gateway.accessToken(interactive: false);
       if (token == null) {
-        _setSignedOut(const AppError(AppErrorKind.missingPermissions));
+        // La cuenta ya está elegida (Android a veces muestra el selector al abrir la app),
+        // pero falta aceptar el permiso de YouTube: se muestra esa pantalla.
+        await _authorize(user);
         return;
       }
       await _setSignedIn(user);
@@ -103,6 +105,20 @@ class AuthService extends ChangeNotifier implements AccessTokenProvider {
         _initialized = true;
       }
       final user = await _gateway.signIn();
+      await _authorize(user);
+    } catch (e) {
+      _setSignedOut(AppError.from(e));
+    }
+  }
+
+  /// Pide el permiso de YouTube, mostrando la pantalla de Google si hace falta.
+  /// Un rechazo deja la sesión cerrada con su mensaje; no lanza.
+  Future<void> _authorize(YouTubeUser user) async {
+    if (_status != AuthStatus.signingIn) {
+      _status = AuthStatus.signingIn;
+      notifyListeners();
+    }
+    try {
       final token = await _gateway.accessToken(interactive: true);
       if (token == null) throw const AppError(AppErrorKind.missingPermissions);
       await _setSignedIn(user);

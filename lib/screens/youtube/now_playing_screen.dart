@@ -4,6 +4,7 @@ import '../../main.dart';
 import '../../models/music_track.dart';
 import '../../services/app_services.dart';
 import '../../services/playback/playback_queue.dart';
+import '../../services/playback/youtube_music_handoff.dart';
 import '../../utils/format.dart';
 import '../../utils/layout.dart';
 import '../../utils/theme_colors.dart';
@@ -29,9 +30,11 @@ class NowPlayingScreen extends StatelessWidget {
     List<MusicTrack> tracks,
     int index, {
     String? contextTitle,
+    String? contextPlaylistId,
     bool shuffle = false,
   }) {
-    playbackQueue.playTracks(tracks, index, contextTitle: contextTitle, shuffle: shuffle);
+    playbackQueue.playTracks(tracks, index,
+        contextTitle: contextTitle, contextPlaylistId: contextPlaylistId, shuffle: shuffle);
     return open(context);
   }
 
@@ -193,9 +196,15 @@ class _Details extends StatelessWidget {
                         ),
                       ],
                     ),
+                    if (track != null && track.isPlayable) ...[
+                      const SizedBox(height: 8),
+                      _ContinueElsewhere(track: track),
+                    ],
                     const SizedBox(height: 6),
                     Text(
-                      'La reproducción se detiene al salir de esta pantalla o de la app.',
+                      'Aquí la reproducción se detiene al salir de esta pantalla o de la app. '
+                      'Para escuchar en segundo plano, sigue en Brave o en la app de YouTube Music '
+                      '(en YouTube Music requiere YouTube Premium).',
                       style: AppText.caption.copyWith(color: context.textFaint),
                     ),
                   ],
@@ -219,6 +228,68 @@ class _Details extends StatelessWidget {
               ),
             ],
             SliverToBoxAdapter(child: SizedBox(height: MediaQuery.paddingOf(context).bottom + 24)),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// Seguir escuchando fuera de la app, donde sí hay segundo plano: en Brave
+/// (music.youtube.com) o en la app oficial de YouTube Music. Se pasa la canción
+/// y su lista, si la hay. Al abrirse, esta app queda detrás y su reproductor se
+/// pausa solo.
+class _ContinueElsewhere extends StatelessWidget {
+  const _ContinueElsewhere({required this.track});
+
+  final MusicTrack track;
+
+  static final Future<bool> _brave = isBraveInstalled();
+
+  Future<void> _open(BuildContext context, Future<bool> Function() open, String failure, {String? app}) async {
+    final messenger = ScaffoldMessenger.of(context);
+    if (!await open()) {
+      messenger.showSnackBar(SnackBar(content: Text(failure)));
+    } else if (app != null) {
+      // Para ofrecer controlarla desde aquí (barra inferior).
+      externalPlayback.handedOff(app);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final playlistId = playbackQueue.contextPlaylistId;
+    return FutureBuilder<bool>(
+      future: _brave,
+      builder: (context, snapshot) {
+        final brave = snapshot.data ?? false;
+        return Row(
+          children: [
+            Expanded(
+              child: FilledButton.tonalIcon(
+                onPressed: () => _open(
+                  context,
+                  () => openInBrowser(track, playlistId: playlistId),
+                  'No se pudo abrir el navegador.',
+                  app: brave ? 'Brave' : null,
+                ),
+                icon: const Icon(Icons.public_rounded),
+                label: Text(brave ? 'Seguir en Brave' : 'Seguir en el navegador'),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: TextButton.icon(
+                onPressed: () => _open(
+                  context,
+                  () => openInYouTubeMusic(track, playlistId: playlistId),
+                  'No se pudo abrir YouTube Music.',
+                  app: 'YouTube Music',
+                ),
+                icon: const Icon(Icons.open_in_new_rounded),
+                label: const Text('YouTube Music'),
+              ),
+            ),
           ],
         );
       },

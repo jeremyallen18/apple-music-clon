@@ -48,7 +48,16 @@ Son límites de la API oficial y de las políticas de YouTube, no errores de la 
 - "Suscripciones" incluye todos los canales suscritos, no solo artistas.
 - La API no informa el álbum ni si una canción es explícita: esos datos quedan vacíos.
 - Las listas de otros que se guardaron en la biblioteca no aparecen; solo las propias.
-- **Sin segundo plano**: el video se pausa al salir de "Reproduciendo" o de la app. No hay notificación, pantalla de bloqueo ni Android Auto para YouTube.
+- **Sin segundo plano dentro de la app**: el video se pausa al salir de "Reproduciendo" o de la app. No hay notificación, pantalla de bloqueo ni Android Auto para YouTube. Las políticas de YouTube prohíben reproducir en segundo plano con el reproductor incrustado. Tampoco se usa imagen en imagen, porque esa ventana queda por debajo del tamaño mínimo que YouTube exige (200 × 200).
+- Para escuchar en segundo plano, Reproduciendo tiene dos botones que pasan la canción y su lista a otra app:
+  - **"Seguir en Brave"** abre music.youtube.com en Brave, aunque esté instalada la app de YouTube Music. Brave sigue reproduciendo con la app cerrada o la pantalla apagada; es una función del navegador. Sin Brave, se usa el navegador predeterminado, que puede no reproducir en segundo plano.
+  - **"YouTube Music"** abre la app oficial. Allí el segundo plano requiere YouTube Premium.
+- Lo que suena en Brave o en YouTube Music se controla desde la app:
+  - La barra inferior muestra la canción, con pausa y siguiente.
+  - Al tocarla se abre un panel con la portada, la barra de progreso, anterior/siguiente y "Abrir Brave".
+  - Funciona con la sesión multimedia de Android, la misma de la notificación y la pantalla de bloqueo. Android solo deja hacerlo con **acceso a notificaciones**, que se activa una vez en Ajustes; la app lo pide la primera vez.
+  - La app no lee notificaciones: el servicio `MediaListenerService` no tiene código y el puente (`ExternalMediaBridge.kt`) solo mira las sesiones de Brave y YouTube Music.
+  - Si Brave no informa la duración, no se muestra la barra de progreso.
 - No hay audio sin video, descarga, modo sin conexión para videos, ecualizador, transición ni velocidad para YouTube.
 - Los anuncios de YouTube se muestran como en cualquier reproductor incrustado.
 - Algunos videos no permiten reproducirse fuera de YouTube; se marcan y se saltan.

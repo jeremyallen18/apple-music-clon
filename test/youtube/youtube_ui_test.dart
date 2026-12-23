@@ -164,6 +164,9 @@ void main() {
     expect(find.text('Reproductor de YouTube'), findsOneWidget);
     expect(find.text('Reproduciendo'), findsOneWidget);
     expect(find.text('Reproduciendo desde: Lista PL1'), findsOneWidget);
+    expect(find.text('Seguir en el navegador'), findsOneWidget);
+    expect(find.text('YouTube Music'), findsOneWidget);
+    expect(playbackQueue.contextPlaylistId, 'PL1');
     expect(playbackQueue.current!.videoId, vid(4));
     expectSpanish(tester);
 

@@ -36,7 +36,8 @@ class _YouTubePlaylistScreenState extends State<YouTubePlaylistScreen> {
   }
 
   void _play(List<MusicTrack> tracks, int index, {bool shuffle = false}) =>
-      NowPlayingScreen.play(context, tracks, index, contextTitle: widget.playlist.title, shuffle: shuffle);
+      NowPlayingScreen.play(context, tracks, index,
+          contextTitle: widget.playlist.title, contextPlaylistId: widget.playlist.playlistId, shuffle: shuffle);
 
   @override
   Widget build(BuildContext context) {

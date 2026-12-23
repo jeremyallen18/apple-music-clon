@@ -39,6 +39,16 @@
             </intent-filter>
         </service>
 
+        <!-- Ver y controlar lo que suena en Brave o YouTube Music. No lee notificaciones. -->
+        <service android:name=".MediaListenerService"
+            android:label="Controlar Brave y YouTube Music"
+            android:exported="true"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService"/>
+            </intent-filter>
+        </service>
+
         <receiver android:name="com.ryanheise.audioservice.MediaButtonReceiver"
             android:exported="true" tools:ignore="Instantiatable">
             <intent-filter>
@@ -62,6 +72,14 @@
         <!-- Ecualizador del sistema (SoundAlive en Samsung, etc.) -->
         <intent>
             <action android:name="android.media.action.DISPLAY_AUDIO_EFFECT_CONTROL_PANEL"/>
+        </intent>
+        <!-- "Seguir en Brave": Brave y el navegador predeterminado -->
+        <package android:name="com.brave.browser"/>
+        <package android:name="com.google.android.apps.youtube.music"/>
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <category android:name="android.intent.category.BROWSABLE"/>
+            <data android:scheme="https"/>
         </intent>
     </queries>
 </manifest>

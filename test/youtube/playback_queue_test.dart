@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:musicplayer/models/music_track.dart';
 import 'package:musicplayer/services/app_error.dart';
 import 'package:musicplayer/services/playback/playback_queue.dart';
+import 'package:musicplayer/services/playback/youtube_music_handoff.dart';
 import 'package:musicplayer/widgets/player/youtube_embedded_player.dart';
 import 'package:youtube_player_iframe/youtube_player_iframe.dart';
 
@@ -25,6 +26,22 @@ void main() {
     expect(queue.current!.videoId, vid(3));
     expect(queue.contextTitle, 'Para correr');
     expect(queue.error, isNull);
+  });
+
+  test('recuerda la lista de origen para seguir en YouTube Music', () {
+    queue.playTracks(tracks, 0, contextTitle: 'Para correr', contextPlaylistId: 'PL1');
+    expect(queue.contextPlaylistId, 'PL1');
+    queue.playTracks(tracks, 0, contextTitle: 'Búsqueda: rock');
+    expect(queue.contextPlaylistId, isNull);
+  });
+
+  test('enlace de YouTube Music con y sin lista', () {
+    expect(youtubeMusicUri(track(vid(1))).toString(), 'https://music.youtube.com/watch?v=${vid(1)}');
+    expect(
+      youtubeMusicUri(track(vid(1)), playlistId: 'PL1').toString(),
+      'https://music.youtube.com/watch?v=${vid(1)}&list=PL1',
+    );
+    expect(youtubeMusicUri(track(vid(1)), playlistId: '').queryParameters.containsKey('list'), isFalse);
   });
 
   test('siguiente y anterior saltan las que no se pueden reproducir', () {

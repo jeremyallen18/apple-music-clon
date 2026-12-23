@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'authentication/auth_service.dart';
 import 'authentication/google_auth_gateway.dart';
+import 'playback/external_playback.dart';
 import 'playback/playback_queue.dart';
 import 'youtube_music/library_sync_service.dart';
 import 'youtube_music/youtube_data_client.dart';
@@ -13,6 +14,10 @@ late AuthService auth;
 late YouTubeMusicService youtubeMusic;
 late LibrarySyncService youtubeLibrary;
 late PlaybackQueue playbackQueue;
+
+/// Lo que suena en Brave o YouTube Music, y sus controles. Solo escucha tras
+/// [ExternalPlayback.start] (lo llama [installDefaultYouTubeServices]).
+ExternalPlayback externalPlayback = ExternalPlayback();
 
 /// Crea y conecta los servicios. [pauseDeviceAudio] pausa la música del
 /// teléfono cuando empieza un video, para que no suenen las dos a la vez.
@@ -43,8 +48,12 @@ void installDefaultYouTubeServices({void Function()? pauseDeviceAudio}) {
   installYouTubeServices(
     authService: authService,
     music: YouTubeDataMusicService(client),
-    pauseDeviceAudio: pauseDeviceAudio,
+    pauseDeviceAudio: () {
+      pauseDeviceAudio?.call();
+      externalPlayback.pauseIfPlaying();
+    },
   );
+  externalPlayback.start();
   unawaited(authService.start());
 }
 

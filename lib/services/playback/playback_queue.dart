@@ -22,6 +22,10 @@ class PlaybackQueue extends ChangeNotifier {
   String? get contextTitle => _contextTitle;
   String? _contextTitle;
 
+  /// Lista de YouTube de la que viene la cola, si viene de una (para seguir en YouTube Music).
+  String? get contextPlaylistId => _contextPlaylistId;
+  String? _contextPlaylistId;
+
   /// Sube cada vez que se elige una canción (aunque sea la misma otra vez):
   /// el reproductor la usa para saber que tiene que cargar el video.
   int get generation => _generation;
@@ -53,7 +57,13 @@ class PlaybackQueue extends ChangeNotifier {
 
   /// Empieza [tracks] desde [startIndex]. Con [shuffle], las mezcla y empieza
   /// por la primera que se pueda reproducir.
-  void playTracks(List<MusicTrack> tracks, int startIndex, {String? contextTitle, bool shuffle = false}) {
+  void playTracks(
+    List<MusicTrack> tracks,
+    int startIndex, {
+    String? contextTitle,
+    String? contextPlaylistId,
+    bool shuffle = false,
+  }) {
     if (tracks.isEmpty) return;
     var list = List.of(tracks);
     var start = startIndex.clamp(0, list.length - 1);
@@ -63,6 +73,7 @@ class PlaybackQueue extends ChangeNotifier {
     }
     _tracks = list;
     _contextTitle = contextTitle;
+    _contextPlaylistId = contextPlaylistId;
     _select(start);
   }
 
@@ -106,6 +117,7 @@ class PlaybackQueue extends ChangeNotifier {
     _tracks = const [];
     _index = -1;
     _contextTitle = null;
+    _contextPlaylistId = null;
     _error = null;
     _resumeAt = Duration.zero;
     notifyListeners();

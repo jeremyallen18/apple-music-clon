@@ -70,13 +70,28 @@ void main() {
     expect(again.error!.message, 'Tu sesión ha expirado. Inicia sesión nuevamente.');
   });
 
-  test('sesión recuperada sin el permiso de YouTube: hay que volver a autorizar', () async {
+  test('cuenta recuperada sin el permiso de YouTube: se pide el permiso y entra', () async {
     gateway
       ..restored = testUser
       ..silentTokens = [null];
     await auth.start();
-    expect(auth.status, AuthStatus.signedOut);
-    expect(auth.error!.kind, AppErrorKind.missingPermissions);
+    expect(auth.status, AuthStatus.signedIn);
+    expect(auth.user!.id, testUser.id);
+  });
+
+  test('cuenta recuperada y permiso rechazado: queda fuera, sin entrar sin conexión', () async {
+    await auth.start();
+    await auth.signIn();
+    // Hay una cuenta conocida, pero rechazar el permiso no debe abrir el modo sin conexión.
+    final again = AuthService(gateway
+      ..restored = testUser
+      ..silentTokens = [null]
+      ..tokenError = null
+      ..interactiveToken = null);
+    await again.start();
+    expect(again.status, AuthStatus.signedOut);
+    expect(again.error!.kind, AppErrorKind.missingPermissions);
+    expect(again.offline, isFalse);
   });
 
   test('sin conexión entra con la cuenta conocida y los datos guardados', () async {
